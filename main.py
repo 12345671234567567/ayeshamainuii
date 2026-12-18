@@ -77,7 +77,7 @@ def _verify_password(password: str, stored_hash: str, salt: str) -> bool:
 
 # ---------------- STORAGE ----------------
 def load_db() -> Dict[str, Any]:
-    default_db = {"keys": {}, "configs": {}, "users": {}, "giveaways": {}}
+    default_db = {"keys": {}, "configs": {}, "users": {}, "giveaways": {}, "logs": {}}
     if not DATA_FILE.exists():
         return default_db
     try:
@@ -88,6 +88,7 @@ def load_db() -> Dict[str, Any]:
         loaded.setdefault("configs", {})
         loaded.setdefault("users", {})
         loaded.setdefault("giveaways", {})
+        loaded.setdefault("logs", {})
         return loaded
     except Exception:
         return default_db
@@ -256,6 +257,81 @@ class LogActionView(discord.ui.View):
             return None
         return key, entry
 
+    @discord.ui.button(label="💜 open acc", style=discord.ButtonStyle.primary, custom_id="snow_log_open_acc")
+    async def open_acc_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not is_staff(interaction):
+            await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
+            return
+
+        info = db.get("logs", {}).get(str(interaction.message.id), {})
+        key = info.get("key", "")
+        entry = db["keys"].get(key, {}) if key else {}
+        roblox_id = str(info.get("roblox_id") or entry.get("roblox_id") or "").strip()
+        discord_id = str(info.get("discord_id") or entry.get("discord_id") or "").strip()
+        username = str(entry.get("username") or "").strip()
+        hwid = str(entry.get("hwid") or "").strip()
+
+        await interaction.response.defer(ephemeral=True)
+        rbx_prof, dc_prof = await asyncio.gather(
+            _fetch_roblox_profile(roblox_id),
+            _fetch_discord_profile(discord_id),
+        )
+
+        lines = []
+        if rbx_prof:
+            label = rbx_prof.get("display_name") or rbx_prof.get("name") or roblox_id
+            handle = f" (@{rbx_prof['name']})" if rbx_prof.get("name") and rbx_prof.get("name") != label else ""
+            lines.append(f"**roblox:** [{label}{handle}]({rbx_prof['profile_url']}) (`{roblox_id}`)")
+        elif roblox_id.isdigit():
+            lines.append(f"**roblox:** [open profile](https://www.roblox.com/users/{roblox_id}/profile) (`{roblox_id}`)")
+        else:
+            lines.append("**roblox:** none")
+
+        if dc_prof:
+            dc_name = dc_prof.get("display_name") or dc_prof.get("username") or discord_id
+            lines.append(f"**discord:** [{dc_name}]({dc_prof['profile_url']}) ({dc_prof.get('mention', f'<@{discord_id}>')})")
+        elif discord_id.isdigit():
+            lines.append(f"**discord:** [open profile](https://discord.com/users/{discord_id}) (<@{discord_id}>)")
+        else:
+            lines.append("**discord:** none")
+
+        if username:
+            lines.append(f"**script account:** `{username}`")
+        if key:
+            status = "revoked" if entry.get("revoked") else ("online" if _is_online(key) else "offline")
+            lines.append(f"**key:** `{key}` ({status})")
+        if hwid:
+            lines.append(f"**hwid:** `{hwid}`")
+
+        emb = discord.Embed(
+            title="💜 account details",
+            description="\n".join(lines),
+            color=PURPLE_COLOR,
+        )
+        thumb = rbx_prof.get("avatar_url") or dc_prof.get("avatar_url") or ""
+        if thumb:
+            emb.set_thumbnail(url=thumb)
+
+        link_view = discord.ui.View()
+        if roblox_id.isdigit():
+            link_view.add_item(
+                discord.ui.Button(
+                    label="💜 open roblox acc",
+                    style=discord.ButtonStyle.link,
+                    url=f"https://www.roblox.com/users/{roblox_id}/profile",
+                )
+            )
+        if discord_id.isdigit():
+            link_view.add_item(
+                discord.ui.Button(
+                    label="open discord",
+                    style=discord.ButtonStyle.link,
+                    url=f"https://discord.com/users/{discord_id}",
+                )
+            )
+
+        await interaction.followup.send(embed=emb, view=link_view if link_view.children else None, ephemeral=True)
+
     @discord.ui.button(label="💜 revoke key", style=discord.ButtonStyle.danger, custom_id="snow_log_revoke_key")
     async def revoke_key_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         target = await self._target(interaction)
@@ -290,6 +366,20 @@ class LogActionView(discord.ui.View):
         entry.pop("kick_now", None)
         save_db(db)
         await interaction.followup.send("no response from the player's script. they may have just left.", ephemeral=True)
+
+
+def _build_log_view(roblox_id: str = "") -> discord.ui.View:
+    view = LogActionView()
+    rid = (roblox_id or "").strip()
+    if rid.isdigit():
+        view.add_item(
+            discord.ui.Button(
+                label="💜 open roblox acc",
+                style=discord.ButtonStyle.link,
+                url=f"https://www.roblox.com/users/{rid}/profile",
+            )
+        )
+    return view
 
 
 def _clip(value: Any, limit: int = 1000) -> str:
@@ -382,7 +472,12 @@ async def _build_log_embed(
     return embed_dict
 
 
-async def _deliver_log_embed(embed_dict: Dict[str, Any], key: str = "", roblox_id: str = "") -> tuple[bool, str]:
+async def _deliver_log_embed(
+    embed_dict: Dict[str, Any],
+    key: str = "",
+    roblox_id: str = "",
+    discord_id: str = "",
+) -> tuple[bool, str]:
     errors: list[str] = []
     chan_id = _log_channel_id()
     if chan_id:
@@ -390,8 +485,15 @@ async def _deliver_log_embed(embed_dict: Dict[str, Any], key: str = "", roblox_i
             ch = bot.get_channel(int(chan_id))
             if ch is None:
                 ch = await bot.fetch_channel(int(chan_id))
-            msg = await ch.send(embed=discord.Embed.from_dict(embed_dict), view=LogActionView())
-            db.setdefault("logs", {})[str(msg.id)] = {"key": key or "", "roblox_id": roblox_id or ""}
+            msg = await ch.send(
+                embed=discord.Embed.from_dict(embed_dict),
+                view=_build_log_view(roblox_id),
+            )
+            db.setdefault("logs", {})[str(msg.id)] = {
+                "key": key or "",
+                "roblox_id": roblox_id or "",
+                "discord_id": discord_id or "",
+            }
             save_db(db)
             return True, f"sent to <#{chan_id}>"
         except discord.Forbidden:
@@ -446,11 +548,25 @@ async def send_loader_log(
 ) -> None:
     try:
         embed_dict = await _build_log_embed(
-            event_title, description, username=username, key=key, hwid=hwid, roblox_id=roblox_id,
-            discord_id=discord_id, color_rgb=color_rgb, player_name=player_name,
-            display_name=display_name, place_id=place_id, job_id=job_id,
+            event_title,
+            description,
+            username=username,
+            key=key,
+            hwid=hwid,
+            roblox_id=roblox_id,
+            discord_id=discord_id,
+            color_rgb=color_rgb,
+            player_name=player_name,
+            display_name=display_name,
+            place_id=place_id,
+            job_id=job_id,
         )
-        ok, detail = await _deliver_log_embed(embed_dict, key or "", roblox_id or "")
+        ok, detail = await _deliver_log_embed(
+            embed_dict,
+            key or "",
+            roblox_id or "",
+            discord_id or "",
+        )
         if not ok:
             print(f"[snow.hub] log NOT delivered: {detail}")
     except Exception:
@@ -631,7 +747,7 @@ _MATH_ITALIC = str.maketrans(
 )
 _MATH_BOLD = str.maketrans(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "𝐚𝐛𝐜𝐝𝐞𝐟𝐠𝐡𝐢𝐣𝐤𝐥𝐦𝐧𝐨𝐩𝐪𝐫𝐬𝐭𝐮𝐯𝐰𝐱𝐲𝐳𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑ＳＴＵＶＷＸＹ𝐙",
+    "𝐚𝐛𝐜𝐝𝐞𝐟𝐠𝐡𝐢𝐣𝐤𝐥𝐦𝐧𝐨𝐩𝐪𝐫𝐬𝐭𝐮𝐯𝐰𝐱𝐲𝐳𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋ＭＮＯＰ𝐐ＲＳＴＵＶＷＸＹ𝐙",
 )
 _KEEP = re.compile(r"(```.*?```|`[^`]*`|<[^>]*>|https?://[^\s)]+|\{\w+\}|(?<!\S)/\w+|@\w+|\S*\d\S*)", re.S)
 
@@ -660,10 +776,6 @@ def fancy(text, style: str = "smallcaps"):
 
 def _cute_font(text: str) -> str:
     return apply_font(text, "vaporwave")
-
-
-def _italic_font(text: str) -> str:
-    return apply_font(text, "italic")
 
 
 _embed_to_dict = discord.Embed.to_dict
@@ -972,7 +1084,7 @@ async def testlog_cmd(interaction: discord.Interaction):
         discord_id=str(interaction.user.id),
         player_name="test_player",
     )
-    ok, detail = await _deliver_log_embed(embed_dict)
+    ok, detail = await _deliver_log_embed(embed_dict, discord_id=str(interaction.user.id))
     await interaction.followup.send(("test log sent: " if ok else "test log FAILED: ") + detail, ephemeral=True)
 
 
