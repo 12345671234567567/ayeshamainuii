@@ -256,7 +256,7 @@ class LogActionView(discord.ui.View):
             return None
         return key, entry
 
-    @discord.ui.button(label="🦢 revoke key", style=discord.ButtonStyle.danger, custom_id="snow_log_revoke_key")
+    @discord.ui.button(label="💜 revoke key", style=discord.ButtonStyle.danger, custom_id="snow_log_revoke_key")
     async def revoke_key_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         target = await self._target(interaction)
         if not target:
@@ -267,7 +267,7 @@ class LogActionView(discord.ui.View):
         note = " the player is online right now and will be kicked within a few seconds." if _is_online(key) else ""
         await interaction.response.send_message(f"revoked key `{key}`.{note}", ephemeral=True)
 
-    @discord.ui.button(label="🦢 kick player", style=discord.ButtonStyle.secondary, custom_id="snow_log_kick_player")
+    @discord.ui.button(label="💜 kick player", style=discord.ButtonStyle.secondary, custom_id="snow_log_kick_player")
     async def kick_player_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         target = await self._target(interaction)
         if not target:
@@ -631,7 +631,7 @@ _MATH_ITALIC = str.maketrans(
 )
 _MATH_BOLD = str.maketrans(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "𝐚𝐛𝐜𝐝𝐞𝐟𝐠𝐡𝐢𝐣𝐤𝐥𝐦𝐧𝐨𝐩𝐪𝐫𝐬𝐭𝐮𝐯𝐰𝐱𝐲𝐳𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑𝐒𝐓𝐔𝐕𝐖𝐗𝐘𝐙",
+    "𝐚𝐛𝐜𝐝𝐞𝐟𝐠𝐡𝐢𝐣𝐤𝐥𝐦𝐧𝐨𝐩𝐪𝐫𝐬𝐭𝐮𝐯𝐰𝐱𝐲𝐳𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑ＳＴＵＶＷＸＹ𝐙",
 )
 _KEEP = re.compile(r"(```.*?```|`[^`]*`|<[^>]*>|https?://[^\s)]+|\{\w+\}|(?<!\S)/\w+|@\w+|\S*\d\S*)", re.S)
 
@@ -1658,13 +1658,21 @@ async def _post_with_video(
     view: discord.ui.View | None = None,
     content: str | None = None,
     target_channel: discord.abc.Messageable | None = None,
+    defer_interaction: bool = True,
 ) -> discord.Message:
-    if not interaction.response.is_done():
+    if defer_interaction and not interaction.response.is_done():
         await interaction.response.defer(ephemeral=True)
+
     channel = target_channel or interaction.channel
-    if channel is None:
-        raise RuntimeError("i can't see this channel to post in it")
-    file = await video.to_file()
+    if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+        raise RuntimeError("target channel is not a text channel")
+
+    if interaction.guild and interaction.guild.me:
+        perms = channel.permissions_for(interaction.guild.me)
+        if not (perms.send_messages and perms.attach_files and perms.embed_links):
+            raise RuntimeError("missing Send Messages, Attach Files, or Embed Links in target channel")
+
+    file = await video.to_file(use_cached=True)
     kwargs: Dict[str, Any] = {"content": content, "embed": embed, "file": file}
     if view is not None:
         kwargs["view"] = view
@@ -1740,7 +1748,8 @@ async def panel_cmd(
         try:
             await _post_with_video(interaction, video, build_panel_embed(), SnowPanelView())
         except Exception as exc:
-            await interaction.followup.send(f"couldn't post the panel with the video: `{exc}`", ephemeral=True)
+            traceback.print_exc()
+            await interaction.followup.send(f"couldn't post the panel with the video: `{type(exc).__name__}: {exc}`", ephemeral=True)
             return
         await interaction.followup.send("purple panel posted with your video.", ephemeral=True)
         return
@@ -2161,7 +2170,8 @@ async def verifypanel_cmd(
         try:
             sent_msg = await _post_with_video(interaction, video, verify_embed, VerifyPanelView(), content=verify_content)
         except Exception as exc:
-            await interaction.followup.send(f"couldn't post the verify panel with the video: `{exc}`", ephemeral=True)
+            traceback.print_exc()
+            await interaction.followup.send(f"couldn't post the verify panel with the video: `{type(exc).__name__}: {exc}`", ephemeral=True)
             return
     else:
         await interaction.response.send_message(content=verify_content, embed=verify_embed, view=VerifyPanelView())
@@ -2533,10 +2543,21 @@ async def designserver_cmd(
         showcase_embed.set_thumbnail(url=PURPLE_GIF_URL)
         target_ch = first_welcome_channel or interaction.channel
         try:
-            await _post_with_video(interaction, video, showcase_embed, target_channel=target_ch)
-            video_note = f"\n**video posted in:** {target_ch.mention}" if isinstance(target_ch, discord.abc.GuildChannel) else "\n**video posted.**"
+            await _post_with_video(
+                interaction,
+                video,
+                showcase_embed,
+                target_channel=target_ch,
+                defer_interaction=False,
+            )
+            video_note = (
+                f"\n**video posted in:** {target_ch.mention}"
+                if isinstance(target_ch, discord.abc.GuildChannel)
+                else "\n**video posted.**"
+            )
         except Exception as exc:
-            video_note = f"\n**video note:** couldn't post video (`{exc}`)"
+            traceback.print_exc()
+            video_note = f"\n**video note:** {type(exc).__name__}: {exc}"
 
     summary_lines = [
         f"💜 designed server with **{theme}** theme & **{font}** font!",
