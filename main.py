@@ -1,13 +1,13 @@
 import asyncio
 import base64
+import copy
 import hashlib
 import json
 import os
 import random
+import re
 import secrets
 import string
-import re
-import copy
 import time
 import traceback
 from pathlib import Path
@@ -17,7 +17,6 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse
 import uvicorn
 
 # ---------------- CONFIG ----------------
@@ -53,6 +52,17 @@ PAYLOAD_MOBILE_FILE = Path("payload_mobile.lua")
 PAYLOAD_SKIN_CHANGER_FILE = Path("payload_skin_changer.lua")
 PAYLOAD_MOBILE_SKIN_CHANGER_FILE = Path("payload_mobile_skin_changer.lua")
 
+PURPLE_GIF_URL = (
+    "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExeHJibW9qcjZnaDNjM2RrMHM5c2xsc2t4YnB5dG5xd3BmNnYwbno3NSZlcD12MV9naWZzX3NlYXJjaCZjdD1n/waAAtFZ7aMHdo3sauD/giphy.gif"
+)
+PANEL_CUTE_GIF_URL = PURPLE_GIF_URL
+TICKET_PANEL_GIF_URL = PURPLE_GIF_URL
+WELCOME_THUMB_GIF = PURPLE_GIF_URL
+WELCOME_IMAGE_GIF = PURPLE_GIF_URL
+
+PURPLE_COLOR = discord.Color.from_rgb(155, 89, 255)
+SWAN_COLOR = PURPLE_COLOR
+
 
 def _hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     use_salt = salt or secrets.token_hex(16)
@@ -67,7 +77,7 @@ def _verify_password(password: str, stored_hash: str, salt: str) -> bool:
 
 # ---------------- STORAGE ----------------
 def load_db() -> Dict[str, Any]:
-    default_db = {"keys": {}, "configs": {}, "users": {}}
+    default_db = {"keys": {}, "configs": {}, "users": {}, "giveaways": {}}
     if not DATA_FILE.exists():
         return default_db
     try:
@@ -92,10 +102,6 @@ db = load_db()
 
 # ---------------- DYNAMIC LUAU WRAPPER / OBFUSCATOR ----------------
 def wrap_luau_payload(raw_lua: str, key: str) -> str:
-    """
-    XOR-encodes and base64-wraps the payload with randomized variable names
-    per request so raw source isn't exposed directly in the HTTP response.
-    """
     xor_key = [random.randint(17, 240) for _ in range(16)]
     raw_bytes = raw_lua.encode("utf-8")
     encoded_bytes = bytes(b ^ xor_key[i % len(xor_key)] for i, b in enumerate(raw_bytes))
@@ -138,7 +144,6 @@ if fn then return fn() else warn("Loader error:", err) end
 
 
 def _kick_watcher(key: str, hwid: str) -> str:
-    """Luau placed in front of every payload: asks the server every 3s whether to kick."""
     body = json.dumps(json.dumps({"key": key, "hwid": hwid}))
     return f"""task.spawn(function()
     local hs = game:GetService("HttpService")
@@ -227,10 +232,8 @@ async def _fetch_discord_profile(discord_id: str) -> dict[str, str]:
     return {"id": did, "mention": f"<@{did}>", "profile_url": f"https://discord.com/users/{did}"}
 
 
-LAST_SEEN: Dict[str, float] = {}  # key -> last heartbeat from a running script
-
-
-PLAYER_ONLINE_SECONDS = 20  # the script pings every 3s, so this is a generous "is online" window
+LAST_SEEN: Dict[str, float] = {}
+PLAYER_ONLINE_SECONDS = 20
 
 
 def _is_online(key: str) -> bool:
@@ -279,7 +282,7 @@ class LogActionView(discord.ui.View):
         await interaction.response.defer(ephemeral=True)
         entry["kick_now"] = True
         save_db(db)
-        for _ in range(24):  # the script checks in every 3s, so this normally takes <3s
+        for _ in range(24):
             await asyncio.sleep(0.5)
             if not entry.get("kick_now"):
                 await interaction.followup.send(f"kicked the player using key `{key}`.", ephemeral=True)
@@ -294,7 +297,6 @@ def _clip(value: Any, limit: int = 1000) -> str:
 
 
 def _clean(value: Any, limit: int = 64) -> str:
-    """Client-sent text -> single line, no backticks, length-limited."""
     return str(value or "").replace("`", "'").replace("\n", " ").replace("\r", " ").strip()[:limit]
 
 
@@ -302,7 +304,6 @@ _BG_TASKS: set = set()
 
 
 def _spawn(coro) -> asyncio.Task:
-    """Run a coroutine in the background and keep a reference so it isn't garbage collected."""
     task = asyncio.create_task(coro)
     _BG_TASKS.add(task)
     task.add_done_callback(_BG_TASKS.discard)
@@ -324,7 +325,7 @@ async def _build_log_embed(
     hwid: str | None = None,
     roblox_id: str | None = None,
     discord_id: str | None = None,
-    color_rgb: tuple[int, int, int] = (248, 187, 214),
+    color_rgb: tuple[int, int, int] = (155, 89, 255),
     player_name: str = "",
     display_name: str = "",
     place_id: str = "",
@@ -336,7 +337,6 @@ async def _build_log_embed(
         _fetch_discord_profile(discord_id or ""),
     )
 
-    # the roblox web api can fail or be rate limited, so names sent by the script itself fill the gaps
     rbx_name = rbx_prof.get("name") or _clean(player_name, 40)
     rbx_display = rbx_prof.get("display_name") or _clean(display_name, 40)
     if rid.isdigit():
@@ -383,7 +383,6 @@ async def _build_log_embed(
 
 
 async def _deliver_log_embed(embed_dict: Dict[str, Any], key: str = "", roblox_id: str = "") -> tuple[bool, str]:
-    """Post a log embed. Returns (ok, human readable detail) so failures are never silent."""
     errors: list[str] = []
     chan_id = _log_channel_id()
     if chan_id:
@@ -439,7 +438,7 @@ async def send_loader_log(
     hwid: str | None = None,
     roblox_id: str | None = None,
     discord_id: str | None = None,
-    color_rgb: tuple[int, int, int] = (248, 187, 214),
+    color_rgb: tuple[int, int, int] = (155, 89, 255),
     player_name: str = "",
     display_name: str = "",
     place_id: str = "",
@@ -459,7 +458,6 @@ async def send_loader_log(
 
 
 def log_event(*args, **kwargs) -> None:
-    """Fire-and-forget: a slow or failing log must never delay or break /loader."""
     _spawn(send_loader_log(*args, **kwargs))
 
 
@@ -496,7 +494,7 @@ async def get_loader(request: Request):
             key=key or "missing",
             hwid=hwid or "none",
             roblox_id=roblox_id or "none",
-            color_rgb=(235, 110, 130),
+            color_rgb=(190, 55, 130),
             **client_info,
         )
         return {"success": False, "reason": "Invalid key"}
@@ -514,7 +512,7 @@ async def get_loader(request: Request):
             hwid=hwid or "none",
             roblox_id=roblox_id or "none",
             discord_id=discord_uid or None,
-            color_rgb=(235, 110, 130),
+            color_rgb=(190, 55, 130),
             **client_info,
         )
         return {"success": False, "reason": "Key revoked"}
@@ -536,7 +534,7 @@ async def get_loader(request: Request):
             hwid=f"got: {hwid} | bound: {bound_hwid}",
             roblox_id=roblox_id or "none",
             discord_id=discord_uid or None,
-            color_rgb=(240, 120, 140),
+            color_rgb=(175, 45, 165),
             **client_info,
         )
         return {"success": False, "reason": "HWID mismatch"}
@@ -553,7 +551,7 @@ async def get_loader(request: Request):
         return {"success": False, "reason": f"{target_payload.name} missing on server"}
 
     entry.pop("force_kick", None)
-    entry.pop("kick_now", None)  # a fresh run starts clean
+    entry.pop("kick_now", None)
     save_db(db)
     LAST_SEEN[key] = time.time()
 
@@ -568,7 +566,7 @@ async def get_loader(request: Request):
         hwid=hwid or "none",
         roblox_id=roblox_id or "none",
         discord_id=discord_uid or None,
-        color_rgb=(248, 187, 214),
+        color_rgb=(155, 89, 255),
         **client_info,
     )
 
@@ -623,15 +621,49 @@ async def update_config(key: str, request: Request):
 # ---------------- DISCORD BOT ----------------
 # ---------------- FONTS ----------------
 _SMALL_CAPS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ")
-# leave code, mentions, links, commands, {placeholders} and anything with digits untouched
+_FULLWIDTH = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ",
+)
+_MATH_ITALIC = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆ＴＵＶＷＸＹＺ",
+)
+_MATH_BOLD = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "𝐚𝐛𝐜𝐝𝐞𝐟𝐠𝐡𝐢𝐣𝐤𝐥𝐦𝐧𝐨𝐩𝐪𝐫𝐬𝐭𝐮𝐯𝐰𝐱𝐲𝐳𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑𝐒𝐓𝐔𝐕𝐖𝐗𝐘𝐙",
+)
 _KEEP = re.compile(r"(```.*?```|`[^`]*`|<[^>]*>|https?://[^\s)]+|\{\w+\}|(?<!\S)/\w+|@\w+|\S*\d\S*)", re.S)
 
 
-def fancy(text):
+def apply_font(text: str, style: str = "smallcaps") -> str:
+    if not isinstance(text, str) or not text:
+        return text
+    s = (style or "smallcaps").strip().lower()
+    if s == "plain":
+        return text
+    if s == "vaporwave":
+        return text.translate(_FULLWIDTH)
+    if s == "italic":
+        return text.translate(_MATH_ITALIC)
+    if s == "bold":
+        return text.translate(_MATH_BOLD)
+    return text.translate(_SMALL_CAPS)
+
+
+def fancy(text, style: str = "smallcaps"):
     if not isinstance(text, str):
         return text
     parts = _KEEP.split(text)
-    return "".join(part if i % 2 else part.translate(_SMALL_CAPS) for i, part in enumerate(parts))
+    return "".join(part if i % 2 else apply_font(part, style) for i, part in enumerate(parts))
+
+
+def _cute_font(text: str) -> str:
+    return apply_font(text, "vaporwave")
+
+
+def _italic_font(text: str) -> str:
+    return apply_font(text, "italic")
 
 
 _embed_to_dict = discord.Embed.to_dict
@@ -823,19 +855,6 @@ def has_variant_access(user: discord.abc.User, variant: str = "main") -> bool:
     return _user_has_any_role(user, target_roles)
 
 
-def has_panel_access(user: discord.abc.User) -> bool:
-    if has_owner_access(user):
-        return True
-    if (
-        _user_has_any_role(user, PANEL_ROLE_IDS)
-        or _user_has_any_role(user, MOBILE_ROLE_IDS)
-        or _user_has_any_role(user, SKIN_CHANGER_ROLE_IDS)
-        or _user_has_any_role(user, MOBILE_SKIN_CHANGER_ROLE_IDS)
-    ):
-        return True
-    return False
-
-
 def is_staff(interaction: discord.Interaction) -> bool:
     if has_owner_access(interaction.user):
         return True
@@ -897,7 +916,7 @@ async def revoke_cmd(interaction: discord.Interaction, user: discord.User, reset
         return
 
     changed = 0
-    for k, v in db["keys"].items():
+    for _, v in db["keys"].items():
         if v.get("discord_id") == str(user.id):
             if reset_hwid_only:
                 v["hwid"] = None
@@ -998,88 +1017,55 @@ def _can_manage_messages(interaction: discord.Interaction) -> bool:
 
 
 @bot.tree.command(name="ban", description="Ban a member from the server")
-@app_commands.describe(
-    member="Member to ban",
-    reason="Reason for the ban",
-    delete_message_days="Days of messages to delete (0-7)",
-)
-async def ban_cmd(
-    interaction: discord.Interaction,
-    member: discord.Member,
-    reason: str = "Banned by staff",
-    delete_message_days: int = 0,
-):
+@app_commands.describe(member="Member to ban", reason="Reason for the ban", delete_message_days="Days of messages to delete (0-7)")
+async def ban_cmd(interaction: discord.Interaction, member: discord.Member, reason: str = "Banned by staff", delete_message_days: int = 0):
     if not _can_ban(interaction):
         await interaction.response.send_message("You don't have permission to ban members.", ephemeral=True)
         return
     if interaction.guild is None:
         await interaction.response.send_message("This command can only be used in a server.", ephemeral=True)
         return
-    if member.id == interaction.user.id:
-        await interaction.response.send_message("You can't ban yourself.", ephemeral=True)
-        return
-    if member.id == bot.user.id:
-        await interaction.response.send_message("I can't ban myself.", ephemeral=True)
+    if member.id in (interaction.user.id, bot.user.id):
+        await interaction.response.send_message("You can't ban that user.", ephemeral=True)
         return
     if interaction.guild.me and member.top_role >= interaction.guild.me.top_role and interaction.guild.owner_id != bot.user.id:
         await interaction.response.send_message("That member has a higher or equal role to me.", ephemeral=True)
         return
-
     days_clamped = max(0, min(7, delete_message_days))
     await member.ban(reason=reason, delete_message_seconds=days_clamped * 86400)
     await interaction.response.send_message(f"Banned {member.mention} (`{member.id}`) — {reason}")
 
 
 @bot.tree.command(name="kick", description="Kick a member from the server")
-@app_commands.describe(
-    member="Member to kick",
-    reason="Reason for the kick",
-)
-async def kick_cmd(
-    interaction: discord.Interaction,
-    member: discord.Member,
-    reason: str = "Kicked by staff",
-):
+@app_commands.describe(member="Member to kick", reason="Reason for the kick")
+async def kick_cmd(interaction: discord.Interaction, member: discord.Member, reason: str = "Kicked by staff"):
     if not _can_kick(interaction):
         await interaction.response.send_message("You don't have permission to kick members.", ephemeral=True)
         return
     if interaction.guild is None:
         await interaction.response.send_message("This command can only be used in a server.", ephemeral=True)
         return
-    if member.id == interaction.user.id:
-        await interaction.response.send_message("You can't kick yourself.", ephemeral=True)
-        return
-    if member.id == bot.user.id:
-        await interaction.response.send_message("I can't kick myself.", ephemeral=True)
+    if member.id in (interaction.user.id, bot.user.id):
+        await interaction.response.send_message("You can't kick that user.", ephemeral=True)
         return
     if interaction.guild.me and member.top_role >= interaction.guild.me.top_role and interaction.guild.owner_id != bot.user.id:
         await interaction.response.send_message("That member has a higher or equal role to me.", ephemeral=True)
         return
-
     await member.kick(reason=reason)
     await interaction.response.send_message(f"Kicked {member.mention} (`{member.id}`) — {reason}")
 
 
 @bot.tree.command(name="purge", description="Delete recent messages in the current channel")
-@app_commands.describe(
-    amount="Number of messages to delete (1-100)",
-    member="Optional: only delete messages from this member",
-)
-async def purge_cmd(
-    interaction: discord.Interaction,
-    amount: int,
-    member: discord.Member | None = None,
-):
+@app_commands.describe(amount="Number of messages to delete (1-100)", member="Optional: only delete messages from this member")
+async def purge_cmd(interaction: discord.Interaction, amount: int, member: discord.Member | None = None):
     if not _can_manage_messages(interaction):
         await interaction.response.send_message("You don't have permission to delete messages.", ephemeral=True)
         return
     if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
         await interaction.response.send_message("Messages can't be bulk-deleted here.", ephemeral=True)
         return
-
     count = max(1, min(100, amount))
     await interaction.response.defer(ephemeral=True)
-
     check_fn = (lambda m: m.author.id == member.id) if member else None
     deleted = await interaction.channel.purge(limit=count, check=check_fn)
     await interaction.followup.send(f"Deleted **{len(deleted)}** message(s).", ephemeral=True)
@@ -1095,8 +1081,7 @@ async def _get_user_invite_count(guild: discord.Guild | None, user_id: str) -> i
     gid = str(guild.id)
     tracked = int(db.get("invites", {}).get(gid, {}).get(uid, 0))
     live_counts = await bot.refresh_guild_invites(guild)
-    live_cnt = int(live_counts.get(uid, 0))
-    return max(tracked, live_cnt)
+    return max(tracked, int(live_counts.get(uid, 0)))
 
 
 def _format_participants_text(entries: list[str], max_show: int = 25) -> str:
@@ -1123,23 +1108,19 @@ def _build_giveaway_embed(g_data: dict[str, Any], ended: bool = False, winner_te
 
     if ended:
         emb = discord.Embed(
-            title="🎉 Giveaway Ended!",
+            title="💜 Giveaway Ended!",
             description=(
                 f"**Prize:** {prize}\n"
                 f"**Winner(s):** {winner_text}\n"
                 f"**Requirement:** Invite **{required_invites}** member(s)"
             ),
-            color=discord.Color.from_rgb(255, 182, 216),
+            color=PURPLE_COLOR,
         )
-        emb.add_field(
-            name=f"Participants ({len(entries)})",
-            value=participants_str,
-            inline=False,
-        )
+        emb.add_field(name=f"Participants ({len(entries)})", value=participants_str, inline=False)
         return emb
 
     emb = discord.Embed(
-        title="🎁 Giveaway!",
+        title="🔮 Giveaway!",
         description=(
             f"**Prize:** {prize}\n"
             f"**Winners:** {winners_count}\n"
@@ -1147,13 +1128,9 @@ def _build_giveaway_embed(g_data: dict[str, Any], ended: bool = False, winner_te
             f"**Ends:** <t:{int(ends_at)}:R>\n"
             f"**Hosted by:** {host_display}"
         ),
-        color=discord.Color.from_rgb(255, 182, 216),
+        color=PURPLE_COLOR,
     )
-    emb.add_field(
-        name=f"Participants ({len(entries)})",
-        value=participants_str,
-        inline=False,
-    )
+    emb.add_field(name=f"Participants ({len(entries)})", value=participants_str, inline=False)
     return emb
 
 
@@ -1161,7 +1138,7 @@ class GiveawayJoinView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="🤍 Join Giveaway", style=discord.ButtonStyle.secondary, custom_id="snow_giveaway_join_btn")
+    @discord.ui.button(label="💜 Join Giveaway", style=discord.ButtonStyle.secondary, custom_id="snow_giveaway_join_btn")
     async def join_giveaway_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         msg_id = str(interaction.message.id) if interaction.message else ""
         g_data = db.get("giveaways", {}).get(msg_id)
@@ -1222,11 +1199,7 @@ async def _finish_giveaway(msg_id: str, g_data: dict[str, Any]) -> None:
 
     guild = channel.guild if isinstance(channel, (discord.TextChannel, discord.Thread)) else None
     required_invites = max(0, int(g_data.get("required_invites", GIVEAWAY_REQUIRED_INVITES_DEFAULT)))
-    eligible_entries: list[str] = []
-    for uid in entries:
-        cnt = await _get_user_invite_count(guild, uid)
-        if cnt >= required_invites:
-            eligible_entries.append(uid)
+    eligible_entries = [uid for uid in entries if await _get_user_invite_count(guild, uid) >= required_invites]
 
     if not eligible_entries:
         winner_text = "No valid entries."
@@ -1237,8 +1210,7 @@ async def _finish_giveaway(msg_id: str, g_data: dict[str, Any]) -> None:
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
         try:
             msg = await channel.fetch_message(int(msg_id))
-            emb = _build_giveaway_embed(g_data, ended=True, winner_text=winner_text)
-            await msg.edit(embed=emb, view=None)
+            await msg.edit(embed=_build_giveaway_embed(g_data, ended=True, winner_text=winner_text), view=None)
         except Exception:
             pass
         try:
@@ -1249,11 +1221,8 @@ async def _finish_giveaway(msg_id: str, g_data: dict[str, Any]) -> None:
 
 @tasks.loop(seconds=15)
 async def giveaway_watcher():
-    import time
-
     wall_now = time.time()
-    giveaways = db.get("giveaways", {})
-    for msg_id, g_data in list(giveaways.items()):
+    for msg_id, g_data in list(db.get("giveaways", {}).items()):
         if not g_data.get("ended") and float(g_data.get("ends_at", 0)) <= wall_now:
             await _finish_giveaway(msg_id, g_data)
 
@@ -1266,8 +1235,8 @@ async def before_giveaway_watcher():
 @bot.tree.command(name="giveaway", description="Start a giveaway in the current channel")
 @app_commands.describe(
     duration="Duration like 30s, 10m, 2h, or 1d",
-    winners="Number of winners (default 1)",
     prize="What is being given away",
+    winners="Number of winners (default 1)",
     required_invites="Number of invites required before joining (default 3)",
 )
 async def giveaway_cmd(
@@ -1283,13 +1252,10 @@ async def giveaway_cmd(
     if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
         await interaction.response.send_message("Giveaways can only be started in text channels.", ephemeral=True)
         return
-
     secs = _parse_duration_seconds(duration)
     if not secs:
         await interaction.response.send_message("Invalid duration. Use something like `30s`, `10m`, `2h`, or `1d`.", ephemeral=True)
         return
-
-    import time
 
     winners_clamped = max(1, min(20, winners))
     req_invites_clamped = max(0, min(100, required_invites))
@@ -1309,10 +1275,8 @@ async def giveaway_cmd(
         "ended": False,
         "entries": [],
     }
-    embed = _build_giveaway_embed(g_record, ended=False)
-    await interaction.response.send_message(embed=embed, view=GiveawayJoinView())
+    await interaction.response.send_message(embed=_build_giveaway_embed(g_record, ended=False), view=GiveawayJoinView())
     sent_msg = await interaction.original_response()
-
     db.setdefault("giveaways", {})[str(sent_msg.id)] = g_record
     save_db(db)
 
@@ -1325,24 +1289,11 @@ def _fmt_bracket_ids(raw_or_set: set[str] | str | None, mention_role: bool = Fal
         items = sorted(x.strip() for x in raw_or_set if x.strip())
     else:
         items = []
-
     if not items:
         return "[                               ]"
     if mention_role:
         return "[ " + ", ".join(f"<@&{rid}> (`{rid}`)" for rid in items) + " ]"
     return "[ " + ", ".join(f"<@{uid}> (`{uid}`)" for uid in items) + " ]"
-
-
-def _cute_font(text: str) -> str:
-    table = str.maketrans(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-        "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ",
-    )
-    return text.translate(table)
-
-
-PANEL_CUTE_GIF_URL = "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExenFwYTIzb2dvcGR0MGxoaWdmenR4aDAyOWZnNzQzZjZ0MTZxazB5eSZlcD12MV9naWZzX3NlYXJjaCZjdD1n/XQGlctNfJ5UeQ/giphy.gif"
-SWAN_COLOR = discord.Color.from_rgb(236, 242, 250)
 
 
 def build_panel_embed(
@@ -1351,64 +1302,47 @@ def build_panel_embed(
     owner_role: str | None = None,
 ) -> discord.Embed:
     embed = discord.Embed(
-        title=f"₊˚ʚ 🦢 {_cute_font('snow.hub')} // swan lake control panel 🦢 ɞ˚₊",
+        title=f"₊˚ʚ 💜 {_cute_font('snow.hub')} // violet control panel 💜 ɞ˚₊",
         description=(
-            f"🤍 *{_cute_font('welcome to snow.hub')}* 🤍 ‧₊˚ ⋅ 🫧\n"
-            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
-            "│ 🪶 pick a build button below to open your private menu \n"
-            "│ 🪷 **register** ・ 🪶 **get key** ・ 🪞 **get script** ・ 🤍 **reset hwid** \n"
-            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
+            f"🔮 *{_cute_font('welcome to snow.hub')}* 🔮 ‧₊˚ ⋅ 🪻\n"
+            "╭─────────── ⋆ 💜 ⋆ ───────────╮\n"
+            "│ 🪻 pick a build button below to open your private menu \n"
+            "│ 🪷 **register** ・ 🔮 **get key** ・ 🪞 **get script** ・ 💜 **reset hwid** \n"
+            "╰─────────── ⋆ 🪻 ⋆ ───────────╯"
         ),
-        color=SWAN_COLOR,
+        color=PURPLE_COLOR,
     )
     embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
-    embed.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ graceful swan access & loader hub 🤍")
+    embed.set_footer(text=f"💜 {_cute_font('snow.hub')} ~ violet access & loader hub 💜")
     return embed
 
 
 def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     v = _normalize_variant(variant)
-    if v == "mobile":
-        label = "mobile main"
-    elif v == "skin_changer":
-        label = "skin changer"
-    elif v == "mobile_skin":
-        label = "mobile skin"
-    else:
-        label = "main"
+    label_map = {
+        "mobile": "mobile main",
+        "skin_changer": "skin changer",
+        "mobile_skin": "mobile skin",
+        "main": "main",
+    }
+    label = label_map[v]
 
     embed = discord.Embed(
-        title=f"₊˚ʚ 🦢 {_cute_font('snow.hub')} // {_cute_font(label)} 🦢 ɞ˚₊",
+        title=f"₊˚ʚ 💜 {_cute_font('snow.hub')} // {_cute_font(label)} 💜 ɞ˚₊",
         description=(
-            f"🤍 *{_cute_font(label + ' menu')}* 🤍 ‧₊˚ ⋅\n"
-            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
-            "│ 🪶 use the buttons below to manage your account, key, script, or hwid \n"
-            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
+            f"🔮 *{_cute_font(label + ' menu')}* 🔮 ‧₊˚ ⋅\n"
+            "╭─────────── ⋆ 💜 ⋆ ───────────╮\n"
+            "│ 🪻 use the buttons below to manage your account, key, script, or hwid \n"
+            "╰─────────── ⋆ 🪻 ⋆ ───────────╯"
         ),
-        color=SWAN_COLOR,
+        color=PURPLE_COLOR,
     )
     embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
-    embed.add_field(
-        name=f"🪷 ₊˚ {_cute_font('register')} ˚₊",
-        value="╰─ ˚₊· pick a username and password to create your account and get your `SNOW-...` key.",
-        inline=False,
-    )
-    embed.add_field(
-        name=f"🪶 ₊˚ {_cute_font('get key')} ˚₊",
-        value="╰─ ˚₊· verify your username and password to view your key.",
-        inline=False,
-    )
-    embed.add_field(
-        name=f"🪞 ₊˚ {_cute_font('get script')} ˚₊",
-        value=f"╰─ ˚₊· verify your login & key to get your **{label}** loader script.",
-        inline=False,
-    )
-    embed.add_field(
-        name=f"🤍 ₊˚ {_cute_font('reset hwid')} ˚₊",
-        value="╰─ ˚₊· reset your bound hwid so you can use your key on a new device.",
-        inline=False,
-    )
-    embed.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ {label} 🤍")
+    embed.add_field(name=f"🪷 ₊˚ {_cute_font('register')} ˚₊", value="╰─ pick a username and password to create your account and get your `SNOW-...` key.", inline=False)
+    embed.add_field(name=f"🔮 ₊˚ {_cute_font('get key')} ˚₊", value="╰─ verify your username and password to view your key.", inline=False)
+    embed.add_field(name=f"🪞 ₊˚ {_cute_font('get script')} ˚₊", value=f"╰─ verify your login & key to get your **{label}** loader script.", inline=False)
+    embed.add_field(name=f"💜 ₊˚ {_cute_font('reset hwid')} ˚₊", value="╰─ reset your bound hwid so you can use your key on a new device.", inline=False)
+    embed.set_footer(text=f"💜 {_cute_font('snow.hub')} ~ {label} 💜")
     return embed
 
 
@@ -1475,169 +1409,89 @@ def _build_loader_snippet(key: str, username: str = "user", variant: str = "main
 
 
 class RegisterModal(discord.ui.Modal, title="register account"):
-    username_input = discord.ui.TextInput(
-        label="username",
-        placeholder="pick a username",
-        required=True,
-        min_length=2,
-        max_length=40,
-    )
-    password_input = discord.ui.TextInput(
-        label="password",
-        placeholder="pick a password",
-        required=True,
-        min_length=3,
-        max_length=80,
-    )
+    username_input = discord.ui.TextInput(label="username", placeholder="pick a username", required=True, min_length=2, max_length=40)
+    password_input = discord.ui.TextInput(label="password", placeholder="pick a password", required=True, min_length=3, max_length=80)
 
     async def on_submit(self, interaction: discord.Interaction):
         uname = self.username_input.value.strip()
         pwd = self.password_input.value
         existing_uid, _ = _find_user_by_username(uname)
         if existing_uid and existing_uid != str(interaction.user.id):
-            await interaction.response.send_message(
-                f"username `{uname}` is already taken.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message(f"username `{uname}` is already taken.", ephemeral=True)
             return
-
         pw_hash, salt = _hash_password(pwd)
         uid = str(interaction.user.id)
         key = _issue_key_for_user(interaction.user, uname)
-        db["users"][uid] = {
-            "username": uname,
-            "password_hash": pw_hash,
-            "salt": salt,
-            "key": key,
-        }
+        db["users"][uid] = {"username": uname, "password_hash": pw_hash, "salt": salt, "key": key}
         save_db(db)
-
-        await interaction.response.send_message(
-            f"registered `{uname}` ~ here is your key:\n`{key}`",
-            ephemeral=True,
-        )
+        await interaction.response.send_message(f"registered `{uname}` ~ here is your key:\n`{key}`", ephemeral=True)
 
 
 class GetKeyAuthModal(discord.ui.Modal, title="get key // verify login"):
-    username_input = discord.ui.TextInput(
-        label="username",
-        placeholder="enter your username",
-        required=True,
-        max_length=40,
-    )
-    password_input = discord.ui.TextInput(
-        label="password",
-        placeholder="enter your password",
-        required=True,
-        max_length=80,
-    )
+    username_input = discord.ui.TextInput(label="username", placeholder="enter your username", required=True, max_length=40)
+    password_input = discord.ui.TextInput(label="password", placeholder="enter your password", required=True, max_length=80)
 
     async def on_submit(self, interaction: discord.Interaction):
         uname = self.username_input.value.strip()
         pwd = self.password_input.value
         uid, udata = _find_user_by_username(uname)
         if not udata or not _verify_password(pwd, udata.get("password_hash", ""), udata.get("salt", "")):
-            await interaction.response.send_message(
-                "invalid username or password.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("invalid username or password.", ephemeral=True)
             return
-
         key = _issue_key_for_user(interaction.user, uname)
         udata["key"] = key
         db["users"][uid] = udata
         save_db(db)
-
-        await interaction.response.send_message(
-            f"verified `{uname}` ~ your key:\n`{key}`",
-            ephemeral=True,
-        )
+        await interaction.response.send_message(f"verified `{uname}` ~ your key:\n`{key}`", ephemeral=True)
 
 
 class GetScriptAuthModal(discord.ui.Modal):
-    username_input = discord.ui.TextInput(
-        label="username",
-        placeholder="enter your username",
-        required=True,
-        max_length=40,
-    )
-    password_input = discord.ui.TextInput(
-        label="password",
-        placeholder="enter your password",
-        required=True,
-        max_length=80,
-    )
-    key_input = discord.ui.TextInput(
-        label="key",
-        placeholder="enter your SNOW-... key",
-        required=True,
-        max_length=64,
-    )
+    username_input = discord.ui.TextInput(label="username", placeholder="enter your username", required=True, max_length=40)
+    password_input = discord.ui.TextInput(label="password", placeholder="enter your password", required=True, max_length=80)
+    key_input = discord.ui.TextInput(label="key", placeholder="enter your SNOW-... key", required=True, max_length=64)
 
     def __init__(self, variant: str = "main"):
         self.variant = _normalize_variant(variant)
-        if self.variant == "mobile":
-            title_label = "get mobile script // verify"
-        elif self.variant == "skin_changer":
-            title_label = "get skin changer script // verify"
-        elif self.variant == "mobile_skin":
-            title_label = "get mobile skin script // verify"
-        else:
-            title_label = "get script // verify"
-        super().__init__(title=title_label)
+        title_map = {
+            "mobile": "get mobile script // verify",
+            "skin_changer": "get skin changer script // verify",
+            "mobile_skin": "get mobile skin script // verify",
+            "main": "get script // verify",
+        }
+        super().__init__(title=title_map[self.variant])
 
     async def on_submit(self, interaction: discord.Interaction):
         uname = self.username_input.value.strip()
         pwd = self.password_input.value
         submitted_key = self.key_input.value.strip()
-
         uid, udata = _find_user_by_username(uname)
         if not udata or not _verify_password(pwd, udata.get("password_hash", ""), udata.get("salt", "")):
-            await interaction.response.send_message(
-                "invalid username or password.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("invalid username or password.", ephemeral=True)
             return
-
         key_entry = db["keys"].get(submitted_key)
         if not key_entry or key_entry.get("revoked"):
-            await interaction.response.send_message(
-                "invalid or revoked key.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("invalid or revoked key.", ephemeral=True)
             return
-
         if str(key_entry.get("discord_id")) != str(uid):
-            await interaction.response.send_message(
-                "this key does not belong to that account.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("this key does not belong to that account.", ephemeral=True)
             return
-
         if not PUBLIC_BASE_URL:
-            await interaction.response.send_message(
-                "server `PUBLIC_BASE_URL` is not set yet. set `PUBLIC_BASE_URL` to your live url and restart.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("server `PUBLIC_BASE_URL` is not set yet.", ephemeral=True)
             return
-
-        if self.variant == "mobile":
-            label = "mobile main"
-        elif self.variant == "skin_changer":
-            label = "skin changer"
-        elif self.variant == "mobile_skin":
-            label = "mobile skin"
-        else:
-            label = "main"
-
+        label_map = {
+            "mobile": "mobile main",
+            "skin_changer": "skin changer",
+            "mobile_skin": "mobile skin",
+            "main": "main",
+        }
         snippet = _build_loader_snippet(submitted_key, uname, variant=self.variant)
         await interaction.response.send_message(
-            f"verified `{uname}` and key `{submitted_key}` ~ your **{label}** loader script:\n```lua\n{snippet}\n```",
+            f"verified `{uname}` and key `{submitted_key}` ~ your **{label_map[self.variant]}** loader script:\n```lua\n{snippet}\n```",
             ephemeral=True,
         )
 
 
-HWID_RESET_COOLDOWN_SECONDS = 7 * 24 * 60 * 60  # 1 week
+HWID_RESET_COOLDOWN_SECONDS = 7 * 24 * 60 * 60
 
 
 def _format_cooldown_remaining(seconds_left: float) -> str:
@@ -1658,38 +1512,20 @@ def _format_cooldown_remaining(seconds_left: float) -> str:
 
 
 class ResetHwidAuthModal(discord.ui.Modal, title="reset hwid // verify login"):
-    username_input = discord.ui.TextInput(
-        label="username",
-        placeholder="enter your username",
-        required=True,
-        max_length=40,
-    )
-    password_input = discord.ui.TextInput(
-        label="password",
-        placeholder="enter your password",
-        required=True,
-        max_length=80,
-    )
+    username_input = discord.ui.TextInput(label="username", placeholder="enter your username", required=True, max_length=40)
+    password_input = discord.ui.TextInput(label="password", placeholder="enter your password", required=True, max_length=80)
 
     async def on_submit(self, interaction: discord.Interaction):
         uname = self.username_input.value.strip()
         pwd = self.password_input.value
         uid, udata = _find_user_by_username(uname)
         if not udata or not _verify_password(pwd, udata.get("password_hash", ""), udata.get("salt", "")):
-            await interaction.response.send_message(
-                "invalid username or password.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("invalid username or password.", ephemeral=True)
             return
-
-        import time
 
         requester_is_owner_or_staff = has_owner_access(interaction.user) or is_staff(interaction)
         if str(uid) != str(interaction.user.id) and not requester_is_owner_or_staff:
-            await interaction.response.send_message(
-                "this account belongs to a different discord user.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("this account belongs to a different discord user.", ephemeral=True)
             return
 
         now_ts = time.time()
@@ -1709,21 +1545,15 @@ class ResetHwidAuthModal(discord.ui.Modal, title="reset hwid // verify login"):
             if str(entry.get("discord_id")) == str(uid) and not entry.get("revoked"):
                 entry["hwid"] = None
                 updated += 1
-
         if updated == 0:
-            await interaction.response.send_message(
-                "no active key found yet. click **register** or **get key** first.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("no active key found yet.", ephemeral=True)
             return
-
         if not requester_is_owner_or_staff:
             udata["last_hwid_reset_at"] = now_ts
             db["users"][uid] = udata
         save_db(db)
-
         await interaction.response.send_message(
-            f"reset hwid for `{uname}` across **{updated}** active key(s). run the script on your device to bind it.",
+            f"reset hwid for `{uname}` across **{updated}** active key(s).",
             ephemeral=True,
         )
 
@@ -1740,74 +1570,37 @@ class SnowCategoryMenuView(discord.ui.View):
         }
         prefix = prefix_map[self.variant]
 
-        reg_btn = discord.ui.Button(
-            label="🦢 register",
-            style=discord.ButtonStyle.secondary,
-            custom_id=f"{prefix}_register",
-        )
-        reg_btn.callback = self._on_register
-
-        key_btn = discord.ui.Button(
-            label="🦢 get key",
-            style=discord.ButtonStyle.secondary,
-            custom_id=f"{prefix}_get_key",
-        )
-        key_btn.callback = self._on_get_key
-
-        script_btn = discord.ui.Button(
-            label="🦢 get script",
-            style=discord.ButtonStyle.secondary,
-            custom_id=f"{prefix}_get_script",
-        )
-        script_btn.callback = self._on_get_script
-
-        hwid_btn = discord.ui.Button(
-            label="🦢 reset hwid",
-            style=discord.ButtonStyle.secondary,
-            custom_id=f"{prefix}_reset_hwid",
-        )
-        hwid_btn.callback = self._on_reset_hwid
-
-        self.add_item(reg_btn)
-        self.add_item(key_btn)
-        self.add_item(script_btn)
-        self.add_item(hwid_btn)
+        for label, suffix, cb in (
+            ("💜 register", "register", self._on_register),
+            ("💜 get key", "get_key", self._on_get_key),
+            ("💜 get script", "get_script", self._on_get_script),
+            ("💜 reset hwid", "reset_hwid", self._on_reset_hwid),
+        ):
+            btn = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, custom_id=f"{prefix}_{suffix}")
+            btn.callback = cb
+            self.add_item(btn)
 
     async def _ensure_allowed(self, interaction: discord.Interaction) -> bool:
         if not has_variant_access(interaction.user, self.variant):
-            role_labels = {
-                "main": "main script access role / owner role / owner id",
-                "mobile": "mobile script access role / owner role / owner id",
-                "skin_changer": "skin script access role / owner role / owner id",
-                "mobile_skin": "mobile skin access role / owner role / owner id",
-            }
-            role_label = role_labels.get(self.variant, "main role / owner role / owner id")
-            await interaction.response.send_message(
-                f"you do not have permission to use this ({role_label} required).",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
             return False
         return True
 
     async def _on_register(self, interaction: discord.Interaction):
-        if not await self._ensure_allowed(interaction):
-            return
-        await interaction.response.send_modal(RegisterModal())
+        if await self._ensure_allowed(interaction):
+            await interaction.response.send_modal(RegisterModal())
 
     async def _on_get_key(self, interaction: discord.Interaction):
-        if not await self._ensure_allowed(interaction):
-            return
-        await interaction.response.send_modal(GetKeyAuthModal())
+        if await self._ensure_allowed(interaction):
+            await interaction.response.send_modal(GetKeyAuthModal())
 
     async def _on_get_script(self, interaction: discord.Interaction):
-        if not await self._ensure_allowed(interaction):
-            return
-        await interaction.response.send_modal(GetScriptAuthModal(variant=self.variant))
+        if await self._ensure_allowed(interaction):
+            await interaction.response.send_modal(GetScriptAuthModal(variant=self.variant))
 
     async def _on_reset_hwid(self, interaction: discord.Interaction):
-        if not await self._ensure_allowed(interaction):
-            return
-        await interaction.response.send_modal(ResetHwidAuthModal())
+        if await self._ensure_allowed(interaction):
+            await interaction.response.send_modal(ResetHwidAuthModal())
 
 
 class SnowPanelView(discord.ui.View):
@@ -1815,77 +1608,45 @@ class SnowPanelView(discord.ui.View):
         super().__init__(timeout=None)
 
     async def _ensure_variant_allowed(self, interaction: discord.Interaction, variant: str) -> bool:
-        v = _normalize_variant(variant)
-        if not has_variant_access(interaction.user, v):
-            role_labels = {
-                "main": "main script access role / owner role / owner id",
-                "mobile": "mobile script access role / owner role / owner id",
-                "skin_changer": "skin script access role / owner role / owner id",
-                "mobile_skin": "mobile skin access role / owner role / owner id",
-            }
-            role_label = role_labels.get(v, "main role / owner role / owner id")
-            await interaction.response.send_message(
-                f"you do not have permission to use this ({role_label} required).",
-                ephemeral=True,
-            )
+        if not has_variant_access(interaction.user, variant):
+            await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
             return False
         return True
 
-    @discord.ui.button(label="🦢 main", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_main")
+    @discord.ui.button(label="💜 main", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_main")
     async def main_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._ensure_variant_allowed(interaction, "main"):
-            return
-        await interaction.response.send_message(
-            embed=build_category_menu_embed("main"),
-            view=SnowCategoryMenuView("main"),
-            ephemeral=True,
-        )
+        if await self._ensure_variant_allowed(interaction, "main"):
+            await interaction.response.send_message(embed=build_category_menu_embed("main"), view=SnowCategoryMenuView("main"), ephemeral=True)
 
-    @discord.ui.button(label="🦢 mobile main", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_mobile_main")
+    @discord.ui.button(label="💜 mobile main", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_mobile_main")
     async def mobile_main_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._ensure_variant_allowed(interaction, "mobile"):
-            return
-        await interaction.response.send_message(
-            embed=build_category_menu_embed("mobile"),
-            view=SnowCategoryMenuView("mobile"),
-            ephemeral=True,
-        )
+        if await self._ensure_variant_allowed(interaction, "mobile"):
+            await interaction.response.send_message(embed=build_category_menu_embed("mobile"), view=SnowCategoryMenuView("mobile"), ephemeral=True)
 
-    @discord.ui.button(label="🦢 skin changer", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_skin_changer")
+    @discord.ui.button(label="💜 skin changer", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_skin_changer")
     async def skin_changer_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._ensure_variant_allowed(interaction, "skin_changer"):
-            return
-        await interaction.response.send_message(
-            embed=build_category_menu_embed("skin_changer"),
-            view=SnowCategoryMenuView("skin_changer"),
-            ephemeral=True,
-        )
+        if await self._ensure_variant_allowed(interaction, "skin_changer"):
+            await interaction.response.send_message(embed=build_category_menu_embed("skin_changer"), view=SnowCategoryMenuView("skin_changer"), ephemeral=True)
 
-    @discord.ui.button(label="🦢 mobile skin", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_mobile_skin")
+    @discord.ui.button(label="💜 mobile skin", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_mobile_skin")
     async def mobile_skin_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._ensure_variant_allowed(interaction, "mobile_skin"):
-            return
-        await interaction.response.send_message(
-            embed=build_category_menu_embed("mobile_skin"),
-            view=SnowCategoryMenuView("mobile_skin"),
-            ephemeral=True,
-        )
+        if await self._ensure_variant_allowed(interaction, "mobile_skin"):
+            await interaction.response.send_message(embed=build_category_menu_embed("mobile_skin"), view=SnowCategoryMenuView("mobile_skin"), ephemeral=True)
 
 
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
 
 
 def _check_video(video: discord.Attachment, guild: discord.Guild | None) -> str | None:
-    """Returns an error message if the picked file can't be posted, else None."""
     name = (video.filename or "").lower()
     ctype = (video.content_type or "").lower()
     if not (ctype.startswith("video/") or name.endswith(VIDEO_EXTS)):
-        return "that file isn't a video. use .mp4, .mov, .webm or .mkv."
+        return "that file isn't a video. use .mp4, .mov, .webm, .mkv, or .m4v."
     limit = getattr(guild, "filesize_limit", None) or 10 * 1024 * 1024
     if video.size > limit:
         return (
             f"that video is **{video.size / 1048576:.1f} MB** but this server only allows "
-            f"**{limit / 1048576:.0f} MB** uploads, so i can't re-post it. compress it and try again."
+            f"**{limit / 1048576:.0f} MB** uploads."
         )
     return None
 
@@ -1894,17 +1655,20 @@ async def _post_with_video(
     interaction: discord.Interaction,
     video: discord.Attachment,
     embed: discord.Embed,
-    view: discord.ui.View,
+    view: discord.ui.View | None = None,
     content: str | None = None,
+    target_channel: discord.abc.Messageable | None = None,
 ) -> discord.Message:
-    """Re-uploads the picked video into the channel together with the embed and buttons.
-    Must be called instead of a normal response; it defers (ephemeral) first because downloading takes time."""
-    await interaction.response.defer(ephemeral=True)
-    channel = interaction.channel
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True)
+    channel = target_channel or interaction.channel
     if channel is None:
         raise RuntimeError("i can't see this channel to post in it")
     file = await video.to_file()
-    return await channel.send(content=content, embed=embed, view=view, file=file)
+    kwargs: Dict[str, Any] = {"content": content, "embed": embed, "file": file}
+    if view is not None:
+        kwargs["view"] = view
+    return await channel.send(**kwargs)
 
 
 def _parse_id_tokens(raw: str | None) -> set[str]:
@@ -1928,7 +1692,7 @@ def _resolve_role_ids(raw: str | None, guild: discord.Guild | None) -> set[str]:
     return parsed
 
 
-@bot.tree.command(name="panel", description="post the snow.hub panel and configure access roles/owners")
+@bot.tree.command(name="panel", description="post the snow.hub purple panel and configure access roles/owners")
 @app_commands.describe(
     main_script_access="role id(s), mention(s), or role name(s) for main script",
     mobile_access="role id(s), mention(s), or role name(s) for mobile main script",
@@ -1970,7 +1734,6 @@ async def panel_cmd(
         SKIN_CHANGER_ROLE_IDS = _resolve_role_ids(skin_access, interaction.guild)
     if mobile_skin_access is not None:
         MOBILE_SKIN_CHANGER_ROLE_IDS = _resolve_role_ids(mobile_skin_access, interaction.guild)
-
     _save_access_to_db()
 
     if video is not None:
@@ -1979,24 +1742,13 @@ async def panel_cmd(
         except Exception as exc:
             await interaction.followup.send(f"couldn't post the panel with the video: `{exc}`", ephemeral=True)
             return
-        await interaction.followup.send("panel posted with your video.", ephemeral=True)
+        await interaction.followup.send("purple panel posted with your video.", ephemeral=True)
         return
 
-    await interaction.response.send_message(
-        embed=build_panel_embed(),
-        view=SnowPanelView(),
-    )
+    await interaction.response.send_message(embed=build_panel_embed(), view=SnowPanelView())
 
 
 @bot.tree.command(name="setpanelaccess", description="configure owner id, main role id, mobile role id, skin changer roles, and owner role")
-@app_commands.describe(
-    owner_ids="comma-separated owner user ids (leave blank to keep current)",
-    allowed_role_ids="comma-separated main script role ids (leave blank to keep current)",
-    mobile_role_ids="comma-separated mobile script role ids (leave blank to keep current)",
-    skin_changer_role_ids="comma-separated skin changer role ids (leave blank to keep current)",
-    mobile_skin_role_ids="comma-separated mobile skin changer role ids (leave blank to keep current)",
-    owner_role_ids="comma-separated owner role ids (leave blank to keep current)",
-)
 async def setpanelaccess_cmd(
     interaction: discord.Interaction,
     owner_ids: str | None = None,
@@ -2009,7 +1761,6 @@ async def setpanelaccess_cmd(
     if not is_staff(interaction):
         await interaction.response.send_message("only an owner or server administrator can change panel access.", ephemeral=True)
         return
-
     global OWNER_IDS, PANEL_ROLE_IDS, MOBILE_ROLE_IDS, SKIN_CHANGER_ROLE_IDS, MOBILE_SKIN_CHANGER_ROLE_IDS, OWNER_ROLE_IDS
     if owner_ids is not None:
         OWNER_IDS = _parse_id_tokens(owner_ids)
@@ -2023,9 +1774,7 @@ async def setpanelaccess_cmd(
         MOBILE_SKIN_CHANGER_ROLE_IDS = _parse_id_tokens(mobile_skin_role_ids)
     if owner_role_ids is not None:
         OWNER_ROLE_IDS = _parse_id_tokens(owner_role_ids)
-
     _save_access_to_db()
-
     await interaction.response.send_message(
         (
             "updated panel slots ~\n"
@@ -2041,23 +1790,20 @@ async def setpanelaccess_cmd(
 
 
 # ---------------- TICKET SYSTEM ----------------
-TICKET_PANEL_GIF_URL = PANEL_CUTE_GIF_URL
-
-
 def _build_ticket_panel_embed(panel_title: str = "snow.hub // support tickets") -> discord.Embed:
     emb = discord.Embed(
-        title=f"₊˚ʚ 🦢 {_cute_font(panel_title)} 🦢 ɞ˚₊",
+        title=f"₊˚ʚ 💜 {_cute_font(panel_title)} 💜 ɞ˚₊",
         description=(
-            f"🤍 *{_cute_font('need help or want to talk directly?')}* 🤍 ‧₊˚ ⋅ 🪶\n"
-            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
-            "│ 🤍 click **create ticket** below to open a private chat \n"
-            "│ 🤍 staff / owner will join your ticket right away \n"
-            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
+            f"🔮 *{_cute_font('need help or want to talk directly?')}* 🔮 ‧₊˚ ⋅ 🪻\n"
+            "╭─────────── ⋆ 💜 ⋆ ───────────╮\n"
+            "│ 💜 click **create ticket** below to open a private chat \n"
+            "│ 💜 staff / owner will join your ticket right away \n"
+            "╰─────────── ⋆ 🪻 ⋆ ───────────╯"
         ),
-        color=SWAN_COLOR,
+        color=PURPLE_COLOR,
     )
     emb.set_thumbnail(url=TICKET_PANEL_GIF_URL)
-    emb.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ private ticket support 🤍")
+    emb.set_footer(text=f"💜 {_cute_font('snow.hub')} ~ private ticket support 💜")
     return emb
 
 
@@ -2065,7 +1811,7 @@ class TicketControlView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="🦢 claim ticket", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_claim_btn")
+    @discord.ui.button(label="💜 claim ticket", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_claim_btn")
     async def claim_ticket_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not is_staff(interaction):
             await interaction.response.send_message("only staff or owner can claim tickets.", ephemeral=True)
@@ -2077,9 +1823,9 @@ class TicketControlView(discord.ui.View):
             t_info["claimed_by"] = str(interaction.user.id)
             tickets_db[str(ch.id)] = t_info
             save_db(db)
-        await interaction.response.send_message(f"🤍 {interaction.user.mention} claimed this ticket.")
+        await interaction.response.send_message(f"💜 {interaction.user.mention} claimed this ticket.")
 
-    @discord.ui.button(label="🦢 close ticket", style=discord.ButtonStyle.danger, custom_id="snow_ticket_close_btn")
+    @discord.ui.button(label="💜 close ticket", style=discord.ButtonStyle.danger, custom_id="snow_ticket_close_btn")
     async def close_ticket_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         ch = interaction.channel
         if not isinstance(ch, discord.TextChannel):
@@ -2091,12 +1837,10 @@ class TicketControlView(discord.ui.View):
         if not is_staff(interaction) and str(interaction.user.id) != opener_id:
             await interaction.response.send_message("only the ticket creator or staff can close this ticket.", ephemeral=True)
             return
-
         t_info["status"] = "closed"
         t_info["closed_by"] = str(interaction.user.id)
         tickets_db[str(ch.id)] = t_info
         save_db(db)
-
         await interaction.response.send_message("closing ticket in 3 seconds...")
         await asyncio.sleep(3)
         try:
@@ -2106,87 +1850,40 @@ class TicketControlView(discord.ui.View):
 
 
 class CreateTicketModal(discord.ui.Modal, title="create a ticket"):
-    subject_input = discord.ui.TextInput(
-        label="topic / subject",
-        placeholder="what do you need help with?",
-        required=True,
-        min_length=2,
-        max_length=100,
-    )
-    details_input = discord.ui.TextInput(
-        label="message / details",
-        style=discord.TextStyle.paragraph,
-        placeholder="write your message so staff / owner can reply directly",
-        required=True,
-        min_length=3,
-        max_length=1000,
-    )
+    subject_input = discord.ui.TextInput(label="topic / subject", placeholder="what do you need help with?", required=True, min_length=2, max_length=100)
+    details_input = discord.ui.TextInput(label="message / details", style=discord.TextStyle.paragraph, placeholder="write your message so staff / owner can reply directly", required=True, min_length=3, max_length=1000)
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
         if guild is None:
             await interaction.response.send_message("tickets can only be created inside a server.", ephemeral=True)
             return
-
         await interaction.response.defer(ephemeral=True)
-
         opener = interaction.user
         subject = self.subject_input.value.strip()
         details = self.details_input.value.strip()
-
         clean_name = "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in opener.name.lower()).strip("-") or "user"
         ticket_num = len(db.get("tickets", {})) + 1
         channel_name = f"ticket-{ticket_num:03d}-{clean_name[:16]}"
 
         overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
-            opener: discord.PermissionOverwrite(
-                view_channel=True,
-                send_messages=True,
-                read_message_history=True,
-                attach_files=True,
-                embed_links=True,
-            ),
+            opener: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, attach_files=True, embed_links=True),
         }
         if guild.me:
-            overwrites[guild.me] = discord.PermissionOverwrite(
-                view_channel=True,
-                send_messages=True,
-                manage_channels=True,
-                manage_messages=True,
-                read_message_history=True,
-            )
+            overwrites[guild.me] = discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True, manage_messages=True, read_message_history=True)
 
-        staff_role_pool = (
-            PANEL_ROLE_IDS
-            | MOBILE_ROLE_IDS
-            | SKIN_CHANGER_ROLE_IDS
-            | MOBILE_SKIN_CHANGER_ROLE_IDS
-            | OWNER_ROLE_IDS
-        )
+        staff_role_pool = PANEL_ROLE_IDS | MOBILE_ROLE_IDS | SKIN_CHANGER_ROLE_IDS | MOBILE_SKIN_CHANGER_ROLE_IDS | OWNER_ROLE_IDS
         for rid in staff_role_pool:
             if rid.isdigit():
                 role = guild.get_role(int(rid))
                 if role:
-                    overwrites[role] = discord.PermissionOverwrite(
-                        view_channel=True,
-                        send_messages=True,
-                        read_message_history=True,
-                        attach_files=True,
-                        embed_links=True,
-                    )
-
+                    overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, attach_files=True, embed_links=True)
         for uid in OWNER_IDS:
             if uid.isdigit():
                 member = guild.get_member(int(uid))
                 if member:
-                    overwrites[member] = discord.PermissionOverwrite(
-                        view_channel=True,
-                        send_messages=True,
-                        read_message_history=True,
-                        attach_files=True,
-                        embed_links=True,
-                    )
+                    overwrites[member] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, attach_files=True, embed_links=True)
 
         category = None
         panel_meta = db.get("ticket_panels", {}).get(str(interaction.message.id)) if interaction.message else None
@@ -2196,18 +1893,7 @@ class CreateTicketModal(discord.ui.Modal, title="create a ticket"):
                 category = cat_obj
 
         try:
-            ticket_ch = await guild.create_text_channel(
-                name=channel_name,
-                category=category,
-                overwrites=overwrites,
-                reason=f"Ticket opened by {opener} ({opener.id})",
-            )
-        except discord.Forbidden:
-            await interaction.followup.send(
-                "i don't have permission to create channels. give me **Manage Channels** and try again.",
-                ephemeral=True,
-            )
-            return
+            ticket_ch = await guild.create_text_channel(name=channel_name, category=category, overwrites=overwrites, reason=f"Ticket opened by {opener} ({opener.id})")
         except Exception as exc:
             await interaction.followup.send(f"could not create ticket channel: `{exc}`", ephemeral=True)
             return
@@ -2228,57 +1914,33 @@ class CreateTicketModal(discord.ui.Modal, title="create a ticket"):
         ping_text = " ".join(x for x in [opener.mention, owner_mentions, role_mentions] if x).strip()
 
         ticket_emb = discord.Embed(
-            title=f"₊˚ʚ 🦢 {_cute_font(f'ticket #{ticket_num:03d}')} 🦢 ɞ˚₊",
-            description=(
-                f"**opened by:** {opener.mention} (`{opener.id}`)\n"
-                f"**topic:** {subject}\n\n"
-                f"**message:**\n{details}"
-            ),
-            color=SWAN_COLOR,
+            title=f"₊˚ʚ 💜 {_cute_font(f'ticket #{ticket_num:03d}')} 💜 ɞ˚₊",
+            description=f"**opened by:** {opener.mention} (`{opener.id}`)\n**topic:** {subject}\n\n**message:**\n{details}",
+            color=PURPLE_COLOR,
         )
         ticket_emb.set_thumbnail(url=TICKET_PANEL_GIF_URL)
-        ticket_emb.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ reply in this channel to chat directly 🤍")
+        ticket_emb.set_footer(text=f"💜 {_cute_font('snow.hub')} ~ reply in this channel to chat directly 💜")
 
-        await ticket_ch.send(
-            content=ping_text or opener.mention,
-            embed=ticket_emb,
-            view=TicketControlView(),
-        )
-
-        await interaction.followup.send(
-            f"🤍 your ticket is open in {ticket_ch.mention}! you can talk there directly.",
-            ephemeral=True,
-        )
+        await ticket_ch.send(content=ping_text or opener.mention, embed=ticket_emb, view=TicketControlView())
+        await interaction.followup.send(f"💜 your ticket is open in {ticket_ch.mention}!", ephemeral=True)
 
 
 class TicketPanelView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="🦢 create ticket", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_create_btn")
+    @discord.ui.button(label="💜 create ticket", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_create_btn")
     async def create_ticket_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(CreateTicketModal())
 
 
 @bot.tree.command(name="ticket", description="post a ticket panel where users can open a ticket to talk to you")
-@app_commands.describe(
-    title="optional custom title for the ticket panel",
-    category="optional category channel where new ticket channels will be placed",
-)
-async def ticket_cmd(
-    interaction: discord.Interaction,
-    title: str | None = None,
-    category: discord.CategoryChannel | None = None,
-):
+async def ticket_cmd(interaction: discord.Interaction, title: str | None = None, category: discord.CategoryChannel | None = None):
     if not is_staff(interaction):
         await interaction.response.send_message("you do not have permission to post a ticket panel.", ephemeral=True)
         return
-
     panel_title = (title or "snow.hub // support tickets").strip()
-    await interaction.response.send_message(
-        embed=_build_ticket_panel_embed(panel_title),
-        view=TicketPanelView(),
-    )
+    await interaction.response.send_message(embed=_build_ticket_panel_embed(panel_title), view=TicketPanelView())
     sent_msg = await interaction.original_response()
     db.setdefault("ticket_panels", {})[str(sent_msg.id)] = {
         "title": panel_title,
@@ -2289,10 +1951,6 @@ async def ticket_cmd(
 
 
 # ---------------- WELCOME & VERIFY SYSTEM ----------------
-WELCOME_THUMB_GIF = "https://media.giphy.com/media/IU9aOyLMLPm1gnl9Q2/giphy.gif"
-WELCOME_IMAGE_GIF = "https://media.giphy.com/media/MdvCcrHEJh3GbTWtFz/giphy.gif"
-
-
 def build_welcome_embed(member: discord.Member, w_cfg: dict) -> discord.Embed:
     guild = member.guild
     raw_msg = str(w_cfg.get("message") or "").strip()
@@ -2305,15 +1963,15 @@ def build_welcome_embed(member: discord.Member, w_cfg: dict) -> discord.Embed:
         )
     else:
         links = []
-        for word, icon in (("rules", "🪶"), ("announce", "🦢"), ("price", "🪷")):
+        for word, icon in (("rules", "🪻"), ("announce", "💜"), ("price", "🔮")):
             found = discord.utils.find(lambda c: word in c.name.lower(), guild.text_channels)
             if found:
                 links.append(f"{icon} {found.mention}")
         desc = f"{member.mention}\nmake sure to read / check out .ᐟ.ᐟ\n\n"
         if links:
             desc += "\n".join(links) + "\n\n"
-        desc += "🤍 love youuu 🤍"
-    emb = discord.Embed(title=f"Welcome to {guild.name} 🦢", description=desc, color=SWAN_COLOR)
+        desc += "💜 welcome to the violet side 💜"
+    emb = discord.Embed(title=f"Welcome to {guild.name} 💜", description=desc, color=PURPLE_COLOR)
     emb.set_thumbnail(url=WELCOME_THUMB_GIF)
     emb.set_image(url=WELCOME_IMAGE_GIF)
     return emb
@@ -2341,11 +1999,9 @@ async def _handle_member_welcome(member: discord.Member) -> None:
 
     if not isinstance(w_cfg, dict):
         return
-
     ch_id = str(w_cfg.get("channel_id") or "")
     if not ch_id.isdigit():
         return
-
     ch = guild.get_channel(int(ch_id))
     if ch is None:
         try:
@@ -2354,21 +2010,17 @@ async def _handle_member_welcome(member: discord.Member) -> None:
                 ch = fetched
         except Exception:
             ch = None
-
-    if not isinstance(ch, discord.TextChannel):
-        return
-
-    try:
-        await ch.send(content=member.mention, embed=build_welcome_embed(member, w_cfg))
-    except Exception as exc:
-        print(f"welcome send failed: {exc}")
+    if isinstance(ch, discord.TextChannel):
+        try:
+            await ch.send(content=member.mention, embed=build_welcome_embed(member, w_cfg))
+        except Exception as exc:
+            print(f"welcome send failed: {exc}")
 
 
 async def _grant_verified_role(guild: discord.Guild, member: discord.Member, v_cfg: dict[str, Any]) -> tuple[bool, str]:
     verified_role_id = str(v_cfg.get("verified_role_id") or "")
     if not verified_role_id.isdigit():
         return False, "verification is not configured yet. ask an admin to run `/verifypanel`."
-
     verified_role = guild.get_role(int(verified_role_id))
     if verified_role is None:
         return False, "the configured verified role no longer exists. ask an admin to re-run `/verifypanel`."
@@ -2381,7 +2033,7 @@ async def _grant_verified_role(guild: discord.Guild, member: discord.Member, v_c
     already_has_verified = verified_role in member.roles
     has_unverified = bool(unverified_role and unverified_role in member.roles)
     if already_has_verified and not has_unverified:
-        return True, f"🤍 you are already verified ({verified_role.mention})!"
+        return True, f"💜 you are already verified ({verified_role.mention})!"
 
     try:
         if not already_has_verified:
@@ -2389,14 +2041,11 @@ async def _grant_verified_role(guild: discord.Guild, member: discord.Member, v_c
         if has_unverified and unverified_role is not None:
             await member.remove_roles(unverified_role, reason="Verified via snow.hub verification")
     except discord.Forbidden:
-        return (
-            False,
-            "i don't have permission to assign that role. make sure my bot role has **Manage Roles** and sits **above** the verified role in Server Settings > Roles.",
-        )
+        return False, "i don't have permission to assign that role. check **Manage Roles** and role hierarchy."
     except Exception as exc:
         return False, f"could not verify you: `{exc}`"
 
-    return True, f"🤍 verified! you received {verified_role.mention}. welcome in!"
+    return True, f"💜 verified! you received {verified_role.mention}."
 
 
 async def _handle_verify_reaction(payload: discord.RawReactionActionEvent) -> None:
@@ -2404,37 +2053,21 @@ async def _handle_verify_reaction(payload: discord.RawReactionActionEvent) -> No
         return
     if bot.user and payload.user_id == bot.user.id:
         return
-
     v_cfg = db.get("verify", {}).get(str(payload.guild_id))
     if not isinstance(v_cfg, dict):
         return
-
     target_msg_id = str(v_cfg.get("message_id") or "")
     if not target_msg_id or str(payload.message_id) != target_msg_id:
         return
-
-    expected_emoji = str(v_cfg.get("emoji") or "🦢").strip()
+    expected_emoji = str(v_cfg.get("emoji") or "💜").strip()
     reacted_emoji = str(payload.emoji)
     if expected_emoji and reacted_emoji != expected_emoji and str(getattr(payload.emoji, "name", "")) != expected_emoji:
         return
 
-    guild = bot.get_guild(payload.guild_id)
-    if guild is None:
-        try:
-            guild = await bot.fetch_guild(payload.guild_id)
-        except Exception:
-            return
-
-    member = guild.get_member(payload.user_id)
-    if member is None:
-        try:
-            member = await guild.fetch_member(payload.user_id)
-        except Exception:
-            return
-
+    guild = bot.get_guild(payload.guild_id) or await bot.fetch_guild(payload.guild_id)
+    member = guild.get_member(payload.user_id) or await guild.fetch_member(payload.user_id)
     if member.bot:
         return
-
     ok, msg = await _grant_verified_role(guild, member, v_cfg)
     if ok:
         try:
@@ -2445,23 +2078,23 @@ async def _handle_verify_reaction(payload: discord.RawReactionActionEvent) -> No
 
 def _build_verify_panel_embed(
     panel_title: str = "snow.hub // verification",
-    emoji: str = "🦢",
-    video_url: str = "",
+    emoji: str = "💜",
+    video_label: str = "",
 ) -> discord.Embed:
-    video_line = f"│ 🎬 watch the video above, then react with {emoji} or click **verify** \n" if video_url else f"│ 🤍 react with {emoji} or click **verify** below to get your member role \n"
+    video_line = f"│ 🎬 watch the attached video above, then react with {emoji} or click **verify** \n" if video_label else f"│ 💜 react with {emoji} or click **verify** below to get your member role \n"
     emb = discord.Embed(
-        title=f"₊˚ʚ 🦢 {_cute_font(panel_title)} 🦢 ɞ˚₊",
+        title=f"₊˚ʚ 💜 {_cute_font(panel_title)} 💜 ɞ˚₊",
         description=(
-            f"🤍 *{_cute_font('verify to access the server')}* 🤍 ‧₊˚ ⋅ 🪶\n"
-            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
+            f"🔮 *{_cute_font('verify to access the server')}* 🔮 ‧₊˚ ⋅ 🪻\n"
+            "╭─────────── ⋆ 💜 ⋆ ───────────╮\n"
             f"{video_line}"
-            "│ 🤍 instant access to channels & community \n"
-            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
+            "│ 💜 instant access to channels & community \n"
+            "╰─────────── ⋆ 🪻 ⋆ ───────────╯"
         ),
-        color=SWAN_COLOR,
+        color=PURPLE_COLOR,
     )
     emb.set_thumbnail(url=PANEL_CUTE_GIF_URL)
-    emb.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ react with {emoji} to verify 🤍")
+    emb.set_footer(text=f"💜 {_cute_font('snow.hub')} ~ react with {emoji} to verify 💜")
     return emb
 
 
@@ -2469,43 +2102,38 @@ class VerifyPanelView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="🦢 verify", style=discord.ButtonStyle.secondary, custom_id="snow_verify_btn")
+    @discord.ui.button(label="💜 verify", style=discord.ButtonStyle.secondary, custom_id="snow_verify_btn")
     async def verify_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         guild = interaction.guild
         member = interaction.user
         if guild is None or not isinstance(member, discord.Member):
             await interaction.response.send_message("verification only works inside a server.", ephemeral=True)
             return
-
         v_cfg = db.get("verify", {}).get(str(guild.id))
         if not isinstance(v_cfg, dict):
-            await interaction.response.send_message(
-                "verification is not configured yet. ask an admin to run `/verifypanel`.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("verification is not configured yet. ask an admin to run `/verifypanel`.", ephemeral=True)
             return
-
         _, msg = await _grant_verified_role(guild, member, v_cfg)
         await interaction.response.send_message(msg, ephemeral=True)
 
 
-@bot.tree.command(name="verifypanel", description="post a verification panel with optional video and reaction verification")
+@bot.tree.command(name="verifypanel", description="post a verification panel with a video file picker and reaction verification")
 @app_commands.describe(
     verified_role="role to give members when they verify",
+    video="pick a video file from your device to post above the verify panel",
     unverified_role="optional role to assign on join and remove when verified",
     title="optional custom title for the verification embed",
-    video_url="optional video link (like a direct .mp4/.mov or video URL) to include",
-    emoji="emoji members can react with to get verified (default: 🦢)",
-    video="optional video file to post above the verify panel (pick it from your files)",
+    video_url="optional video URL if you don't attach a file",
+    emoji="emoji members can react with to get verified (default: 💜)",
 )
 async def verifypanel_cmd(
     interaction: discord.Interaction,
     verified_role: discord.Role,
+    video: discord.Attachment | None = None,
     unverified_role: discord.Role | None = None,
     title: str | None = None,
     video_url: str | None = None,
-    emoji: str | None = "🦢",
-    video: discord.Attachment | None = None,
+    emoji: str | None = "💜",
 ):
     if not is_staff(interaction):
         await interaction.response.send_message("you do not have permission to post a verification panel.", ephemeral=True)
@@ -2513,7 +2141,6 @@ async def verifypanel_cmd(
     if interaction.guild is None:
         await interaction.response.send_message("this command can only be used inside a server.", ephemeral=True)
         return
-
     if video is not None:
         video_err = _check_video(video, interaction.guild)
         if video_err:
@@ -2521,17 +2148,15 @@ async def verifypanel_cmd(
             return
 
     panel_title = (title or "snow.hub // verification").strip()
-    clean_video = (video_url or "").strip()
-    clean_emoji = (emoji or "🦢").strip() or "🦢"
-
-    content_parts = []
-    if clean_video:
-        content_parts.append(clean_video)
-
-    verify_content = "\n".join(content_parts) if content_parts else None
+    clean_video_url = (video_url or "").strip()
+    clean_emoji = (emoji or "💜").strip() or "💜"
+    verify_content = clean_video_url or None
     verify_embed = _build_verify_panel_embed(
-        panel_title, emoji=clean_emoji, video_url=clean_video or (video.filename if video else "")
+        panel_title,
+        emoji=clean_emoji,
+        video_label=video.filename if video else clean_video_url,
     )
+
     if video is not None:
         try:
             sent_msg = await _post_with_video(interaction, video, verify_embed, VerifyPanelView(), content=verify_content)
@@ -2539,18 +2164,15 @@ async def verifypanel_cmd(
             await interaction.followup.send(f"couldn't post the verify panel with the video: `{exc}`", ephemeral=True)
             return
     else:
-        await interaction.response.send_message(
-            content=verify_content,
-            embed=verify_embed,
-            view=VerifyPanelView(),
-        )
+        await interaction.response.send_message(content=verify_content, embed=verify_embed, view=VerifyPanelView())
         sent_msg = await interaction.original_response()
 
     db.setdefault("verify", {})[str(interaction.guild.id)] = {
         "verified_role_id": str(verified_role.id),
         "unverified_role_id": str(unverified_role.id) if unverified_role else "",
         "title": panel_title,
-        "video_url": clean_video,
+        "video_url": clean_video_url,
+        "video_filename": video.filename if video else "",
         "emoji": clean_emoji,
         "message_id": str(sent_msg.id),
         "channel_id": str(interaction.channel.id) if interaction.channel else "",
@@ -2563,15 +2185,10 @@ async def verifypanel_cmd(
         pass
 
     if video is not None:
-        await interaction.followup.send("verify panel posted with your video.", ephemeral=True)
+        await interaction.followup.send("purple verify panel posted with your video.", ephemeral=True)
 
 
 @bot.tree.command(name="setwelcome", description="configure the welcome channel and message when new members join")
-@app_commands.describe(
-    channel="channel where welcome messages will be sent",
-    message="optional custom welcome text (supports {user}, {username}, {server}, {count})",
-    unverified_role="optional role to give new members automatically when they join",
-)
 async def setwelcome_cmd(
     interaction: discord.Interaction,
     channel: discord.TextChannel,
@@ -2584,7 +2201,6 @@ async def setwelcome_cmd(
     if interaction.guild is None:
         await interaction.response.send_message("this command can only be used inside a server.", ephemeral=True)
         return
-
     gid = str(interaction.guild.id)
     existing = db.get("welcome", {}).get(gid, {})
     db.setdefault("welcome", {})[gid] = {
@@ -2593,10 +2209,8 @@ async def setwelcome_cmd(
         "unverified_role_id": str(unverified_role.id) if unverified_role else str(existing.get("unverified_role_id") or ""),
     }
     save_db(db)
-
-    extra_role_note = f" and auto-assign {unverified_role.mention} on join" if unverified_role else ""
     await interaction.response.send_message(
-        f"🦢 welcome messages will now be sent in {channel.mention}{extra_role_note}. here is a preview:",
+        f"💜 welcome messages will now be sent in {channel.mention}. preview:",
         embed=build_welcome_embed(interaction.user, db["welcome"][gid]),
         ephemeral=True,
     )
@@ -2617,32 +2231,21 @@ async def testwelcome_cmd(interaction: discord.Interaction):
         await interaction.response.send_message("no welcome channel is set. run `/setwelcome` first.", ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
-    try:
-        await ch.send(content=interaction.user.mention, embed=build_welcome_embed(interaction.user, w_cfg))
-    except discord.HTTPException as exc:
-        await interaction.followup.send(f"could not send it: `{exc}`", ephemeral=True)
-        return
+    await ch.send(content=interaction.user.mention, embed=build_welcome_embed(interaction.user, w_cfg))
     await interaction.followup.send(f"test welcome sent in {ch.mention}.", ephemeral=True)
 
 
 # ---------------- ROLE CREATOR & SERVER DESIGNER ----------------
 def _parse_hex_color(raw: str | None) -> discord.Color:
-    default_color = discord.Color.from_rgb(255, 182, 216)
     if not raw:
-        return default_color
+        return PURPLE_COLOR
     cleaned = raw.strip().lstrip("#")
     if len(cleaned) == 6 and all(c in "0123456789abcdefABCDEF" for c in cleaned):
         return discord.Color(int(cleaned, 16))
-    return default_color
+    return PURPLE_COLOR
 
 
 @bot.tree.command(name="makerole", description="create a new role in the server with a custom color")
-@app_commands.describe(
-    name="name for the new role",
-    color="hex color like #ffb6d8 or #ff4d6d (default: #ffb6d8 pastel pink)",
-    hoist="show role separately in the member list (default: false)",
-    assign_to="optional member to give the new role right away",
-)
 async def makerole_cmd(
     interaction: discord.Interaction,
     name: str,
@@ -2656,80 +2259,35 @@ async def makerole_cmd(
     if interaction.guild is None:
         await interaction.response.send_message("this command can only be used inside a server.", ephemeral=True)
         return
-
     role_name = name.strip()
     if not role_name:
         await interaction.response.send_message("role name cannot be empty.", ephemeral=True)
         return
-
     parsed_color = _parse_hex_color(color)
-    try:
-        new_role = await interaction.guild.create_role(
-            name=role_name[:100],
-            color=parsed_color,
-            hoist=hoist,
-            reason=f"Created via /makerole by {interaction.user}",
-        )
-    except discord.Forbidden:
-        await interaction.response.send_message(
-            "i don't have permission to create roles. give me **Manage Roles** in Server Settings > Roles.",
-            ephemeral=True,
-        )
-        return
-    except Exception as exc:
-        await interaction.response.send_message(f"could not create role: `{exc}`", ephemeral=True)
-        return
-
+    new_role = await interaction.guild.create_role(name=role_name[:100], color=parsed_color, hoist=hoist, reason=f"Created via /makerole by {interaction.user}")
     assigned_note = ""
     if assign_to is not None:
         try:
             await assign_to.add_roles(new_role, reason=f"Assigned via /makerole by {interaction.user}")
             assigned_note = f" and assigned it to {assign_to.mention}"
         except discord.Forbidden:
-            assigned_note = f", but couldn't assign it to {assign_to.mention} (check my role position vs {assign_to.top_role.mention})"
-
-    await interaction.response.send_message(
-        f"♡ created role {new_role.mention} (`#{parsed_color.value:06x}`){assigned_note}.",
-        ephemeral=True,
-    )
+            assigned_note = f", but couldn't assign it to {assign_to.mention}"
+    await interaction.response.send_message(f"💜 created role {new_role.mention} (`#{parsed_color.value:06x}`){assigned_note}.", ephemeral=True)
 
 
-def _italic_font(text: str) -> str:
-    table = str.maketrans(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-        "𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆ＴＵＶＷＸＹＺ",
-    )
-    return text.translate(table)
-
-
-async def _get_or_create_role(
-    guild: discord.Guild,
-    name: str,
-    color: discord.Color,
-    hoist: bool = False,
-) -> tuple[discord.Role | None, str | None]:
+async def _get_or_create_role(guild: discord.Guild, name: str, color: discord.Color, hoist: bool = False) -> tuple[discord.Role | None, str | None]:
     existing = discord.utils.get(guild.roles, name=name)
     if existing is not None:
         return existing, None
     try:
-        role = await guild.create_role(
-            name=name,
-            color=color,
-            hoist=hoist,
-            reason="snow.hub server design setup",
-        )
-        return role, None
+        return await guild.create_role(name=name, color=color, hoist=hoist, reason="snow.hub server design setup"), None
     except discord.Forbidden:
         return None, "missing **Manage Roles** permission (or role hierarchy conflict)."
     except Exception as exc:
         return None, f"`{exc}`"
 
 
-async def _get_or_create_category(
-    guild: discord.Guild,
-    name: str,
-    overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] | None = None,
-) -> discord.CategoryChannel | None:
+async def _get_or_create_category(guild: discord.Guild, name: str, overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] | None = None) -> discord.CategoryChannel | None:
     existing = discord.utils.get(guild.categories, name=name)
     if existing is not None:
         return existing
@@ -2754,124 +2312,101 @@ async def _get_or_create_text_channel(
     if existing is not None:
         return existing
     try:
-        return await guild.create_text_channel(
-            name=name,
-            category=category,
-            topic=topic,
-            overwrites=overwrites,
-            reason="snow.hub server design setup",
-        )
+        return await guild.create_text_channel(name=name, category=category, topic=topic, overwrites=overwrites, reason="snow.hub server design setup")
     except Exception:
         return None
 
 
 def _build_theme_layout(
     theme: str,
+    font_style: str,
     welcome_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite],
     member_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite],
 ):
-    is_xmas = theme == 'christmas'
-    w_em = '🎅' if is_xmas else '♡'
-    info_em = '🎁' if is_xmas else '✦'
-    annc_em = '🤶' if is_xmas else '✿'
-    gen_em = '🦌' if is_xmas else '♡'
-    rules_em = '🍪' if is_xmas else '✧'
-    ga_em = '❄️' if is_xmas else '❀'
-    tr_em = '🌟' if is_xmas else '♡'
-    sug_em = '☃️' if is_xmas else '✿'
-    dh_em = '🎄' if is_xmas else '♡'
-    hc_em = '🔔' if is_xmas else '✧'
-    vouch_em = '🛷' if is_xmas else '♡'
-    proof_em = '🤶' if is_xmas else '🤍'
-    tkt_em = '🦌' if is_xmas else '🎀'
+    is_purple = theme == "purple"
+    is_xmas = theme == "christmas"
+    w_em = "💜" if is_purple else ("🎅" if is_xmas else "♡")
+    info_em = "🔮" if is_purple else ("🎁" if is_xmas else "✦")
+    annc_em = "🪻" if is_purple else ("🤶" if is_xmas else "✿")
+    gen_em = "💜" if is_purple else ("🦌" if is_xmas else "♡")
 
-    top_chans = [
-        (f'`♡ " `wlc{w_em}', 'welcome to the server'),
-    ]
+    top_chans = [(apply_font("wlc", font_style) + w_em, "welcome to the server")]
     cat_info_chans = [
-        (f'♡ " `info{info_em}', 'server info and overview'),
-        (f'. 8ε ` annc{annc_em}', 'announcements and updates'),
-        (f'general `+`{gen_em}', 'main chat'),
-        (f'. ın. {_italic_font("rules")} `+`{rules_em}', 'server rules'),
-        (f'give-away{ga_em}', 'giveaways and drops'),
-        (f'{_italic_font("trading")} ` {tr_em}', 'trading and deals'),
-        (f'♡ " `{_italic_font("suggest")}{sug_em}', 'suggestions'),
-        (f'{_italic_font("daily")} ` activity "', 'daily activity & events'),
-        ('media', 'clips, media, and screenshots'),
-        ('. 8ε ` hall " of " shade', 'hall of shade'),
+        (f"{apply_font('info', font_style)}{info_em}", "server info and overview"),
+        (f"{apply_font('annc', font_style)}{annc_em}", "announcements and updates"),
+        (f"{apply_font('general', font_style)}{gen_em}", "main chat"),
+        (f"{apply_font('rules', font_style)}✧", "server rules"),
+        (f"{apply_font('giveaways', font_style)}🔮", "giveaways and drops"),
+        (f"{apply_font('trading', font_style)}💜", "trading and deals"),
+        (f"{apply_font('suggest', font_style)}🪻", "suggestions"),
+        (f"{apply_font('media', font_style)}🎬", "clips, media, and screenshots"),
     ]
     cat_games_chans = [
-        (f'{_italic_font("da")} `hood. . {dh_em}', 'da hood channels & info'),
-        (f'hc. {hc_em}', 'hood customs channels & info'),
+        (f"{apply_font('da-hood', font_style)}💜", "da hood channels & info"),
+        (f"{apply_font('hood-customs', font_style)}🔮", "hood customs channels & info"),
     ]
     cat_purchase_chans = [
-        (f'{_italic_font("vouch")}{vouch_em}', 'vouches'),
-        (f'{_italic_font("proofs")}{proof_em}', 'payment and delivery proofs'),
-        (f'{_italic_font("tickets")}{tkt_em}', 'open a support ticket'),
+        (f"{apply_font('vouch', font_style)}💜", "vouches"),
+        (f"{apply_font('proofs', font_style)}🪻", "payment and delivery proofs"),
+        (f"{apply_font('tickets', font_style)}🔮", "open a support ticket"),
     ]
     cat_panels_chans = [
-        (f'{_italic_font("main")}', 'main script panel'),
-        (f'-{_italic_font("skin")} ` changer', 'skin changer panel'),
-        ('hc', 'hood customs panel'),
-        (f'♡ `char', 'char panel'),
+        (apply_font("main", font_style), "main script panel"),
+        (apply_font("skin-changer", font_style), "skin changer panel"),
+        (apply_font("hc-panel", font_style), "hood customs panel"),
     ]
     cat_extra_chans = [
-        ('e. payments', 'payment methods'),
-        (f'{_italic_font("discounts")}.', 'discounts and promos'),
-        (f'{_italic_font("allies")}', 'server allies'),
-        (f'{_italic_font("executors")}', 'supported executors'),
-        (f'{_italic_font("tutorials")}', 'guides and tutorials'),
-        ('ui. suggestions', 'ui suggestions'),
+        (apply_font("payments", font_style), "payment methods"),
+        (apply_font("discounts", font_style), "discounts and promos"),
+        (apply_font("executors", font_style), "supported executors"),
+        (apply_font("tutorials", font_style), "guides and tutorials"),
     ]
     cat_showcase_chans = [
-        ('♡ ` main', 'main showcase'),
-        ('♡skin ` changer', 'skin changer showcase'),
+        (f"{apply_font('main-showcase', font_style)}💜", "main showcase"),
+        (f"{apply_font('skin-showcase', font_style)}🔮", "skin changer showcase"),
     ]
 
-    if is_xmas:
-        cat_info_name = '❄️ ₊˚ xmas & info ˚₊ 🎄'
-        cat_games_name = '🛷 ₊˚ xmas modes ˚₊ 🦌'
-        cat_purchase_name = 'purchase here 🎁'
-        cat_panels_name = 'THE PANELS ❄️'
-        cat_extra_name = 'winter hub ☃️'
-        cat_showcase_name = 'showcase 🎄'
-    else:
-        cat_info_name = '₊˚ information ˚₊'
-        cat_games_name = '₊˚ games ˚₊'
-        cat_purchase_name = 'purchase here'
-        cat_panels_name = 'THE PANELS'
-        cat_extra_name = '₊˚ extra ˚₊'
-        cat_showcase_name = '₊˚ showcase ˚₊'
-
     return {
-        'top_channels': (top_chans, welcome_overwrites),
-        'categories': [
-            (cat_info_name, member_overwrites, cat_info_chans),
-            (cat_games_name, member_overwrites, cat_games_chans),
-            (cat_purchase_name, member_overwrites, cat_purchase_chans),
-            (cat_panels_name, member_overwrites, cat_panels_chans),
-            (cat_extra_name, member_overwrites, cat_extra_chans),
-            (cat_showcase_name, member_overwrites, cat_showcase_chans),
+        "top_channels": (top_chans, welcome_overwrites),
+        "categories": [
+            (f"🔮 {apply_font('information', font_style)} 💜", member_overwrites, cat_info_chans),
+            (f"🪻 {apply_font('modes', font_style)} 🔮", member_overwrites, cat_games_chans),
+            (f"💜 {apply_font('purchase here', font_style)}", member_overwrites, cat_purchase_chans),
+            (f"🔮 {apply_font('the panels', font_style)} 💜", member_overwrites, cat_panels_chans),
+            (f"🪻 {apply_font('extra', font_style)} ˚₊", member_overwrites, cat_extra_chans),
+            (f"💜 {apply_font('showcase', font_style)} ˚₊", member_overwrites, cat_showcase_chans),
         ],
     }
 
 
-@bot.tree.command(name="designserver", description="create core roles, categories, and channels for your server layout")
+@bot.tree.command(name="designserver", description="create purple roles, categories, channels, and optional video showcase")
 @app_commands.describe(
-    theme="visual style preset: pastel, christmas, dark, or minimal (default: christmas)",
+    theme="visual style preset: purple (default), pastel, christmas, dark, or minimal",
+    font="channel/category font style: smallcaps, vaporwave, italic, bold, or plain",
+    video="optional video file from your device to post with the server design showcase",
     wipe_existing="delete existing channels/categories first before building (default: false)",
 )
 @app_commands.choices(
     theme=[
-        app_commands.Choice(name="christmas", value="christmas"),
+        app_commands.Choice(name="purple", value="purple"),
         app_commands.Choice(name="pastel", value="pastel"),
+        app_commands.Choice(name="christmas", value="christmas"),
         app_commands.Choice(name="dark", value="dark"),
         app_commands.Choice(name="minimal", value="minimal"),
-    ]
+    ],
+    font=[
+        app_commands.Choice(name="smallcaps", value="smallcaps"),
+        app_commands.Choice(name="vaporwave", value="vaporwave"),
+        app_commands.Choice(name="italic", value="italic"),
+        app_commands.Choice(name="bold", value="bold"),
+        app_commands.Choice(name="plain", value="plain"),
+    ],
 )
 async def designserver_cmd(
     interaction: discord.Interaction,
-    theme: str = "christmas",
+    theme: str = "purple",
+    font: str = "smallcaps",
+    video: discord.Attachment | None = None,
     wipe_existing: bool = False,
 ):
     if not is_staff(interaction):
@@ -2880,11 +2415,23 @@ async def designserver_cmd(
     if interaction.guild is None:
         await interaction.response.send_message("this command can only be used inside a server.", ephemeral=True)
         return
+    if video is not None:
+        video_err = _check_video(video, interaction.guild)
+        if video_err:
+            await interaction.response.send_message(video_err, ephemeral=True)
+            return
 
     guild = interaction.guild
     await interaction.response.defer(ephemeral=True)
 
     palette_map: Dict[str, Dict[str, discord.Color]] = {
+        "purple": {
+            "owner": discord.Color.from_rgb(138, 43, 226),
+            "staff": discord.Color.from_rgb(177, 108, 255),
+            "verified": discord.Color.from_rgb(209, 179, 255),
+            "unverified": discord.Color.from_rgb(112, 102, 130),
+            "buyer": discord.Color.from_rgb(224, 128, 255),
+        },
         "christmas": {
             "owner": discord.Color.from_rgb(255, 77, 109),
             "staff": discord.Color.from_rgb(92, 214, 136),
@@ -2893,18 +2440,18 @@ async def designserver_cmd(
             "buyer": discord.Color.from_rgb(255, 194, 110),
         },
         "pastel": {
-            "owner": discord.Color.from_rgb(255, 150, 198),
+            "owner": discord.Color.from_rgb(186, 130, 255),
             "staff": discord.Color.from_rgb(214, 180, 255),
-            "verified": discord.Color.from_rgb(255, 196, 224),
+            "verified": discord.Color.from_rgb(232, 214, 255),
             "unverified": discord.Color.from_rgb(185, 185, 195),
-            "buyer": discord.Color.from_rgb(255, 214, 235),
+            "buyer": discord.Color.from_rgb(240, 194, 255),
         },
         "dark": {
-            "owner": discord.Color.from_rgb(245, 110, 165),
-            "staff": discord.Color.from_rgb(155, 125, 245),
-            "verified": discord.Color.from_rgb(140, 215, 255),
-            "unverified": discord.Color.from_rgb(110, 115, 125),
-            "buyer": discord.Color.from_rgb(255, 175, 205),
+            "owner": discord.Color.from_rgb(155, 89, 255),
+            "staff": discord.Color.from_rgb(120, 75, 210),
+            "verified": discord.Color.from_rgb(175, 145, 255),
+            "unverified": discord.Color.from_rgb(95, 95, 115),
+            "buyer": discord.Color.from_rgb(205, 120, 255),
         },
         "minimal": {
             "owner": discord.Color.from_rgb(235, 235, 240),
@@ -2914,7 +2461,7 @@ async def designserver_cmd(
             "buyer": discord.Color.from_rgb(225, 210, 220),
         },
     }
-    colors = palette_map.get(theme, palette_map["christmas"])
+    colors = palette_map.get(theme, palette_map["purple"])
 
     if wipe_existing:
         for ch in list(guild.channels):
@@ -2923,13 +2470,12 @@ async def designserver_cmd(
             except Exception:
                 pass
 
-    is_xmas = theme == 'christmas'
     role_specs = [
-        (f"{'🎅 ' if is_xmas else '♡ '}owner", colors['owner'], True),
-        (f"{'🎄 ' if is_xmas else '✿ '}staff", colors['staff'], True),
-        (f"{'❄️ ' if is_xmas else '🤍 '}verified", colors['verified'], False),
-        (f"{'🎁 ' if is_xmas else ''}buyer", colors['buyer'], True),
-        ('unverified', colors['unverified'], False),
+        (f"💜 {apply_font('owner', font)}", colors["owner"], True),
+        (f"🔮 {apply_font('staff', font)}", colors["staff"], True),
+        (f"🪻 {apply_font('verified', font)}", colors["verified"], False),
+        (f"💜 {apply_font('buyer', font)}", colors["buyer"], True),
+        ("unverified", colors["unverified"], False),
     ]
 
     created_roles: Dict[str, discord.Role] = {}
@@ -2941,18 +2487,14 @@ async def designserver_cmd(
         elif err and not role_err:
             role_err = err
 
-    verified_role = created_roles.get(f"{'❄️ ' if is_xmas else '🤍 '}verified")
-    unverified_role = created_roles.get('unverified')
+    verified_role = created_roles.get(f"🪻 {apply_font('verified', font)}")
+    unverified_role = created_roles.get("unverified")
 
     welcome_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
         guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False, read_message_history=True)
     }
     if unverified_role:
-        welcome_overwrites[unverified_role] = discord.PermissionOverwrite(
-            view_channel=True,
-            send_messages=False,
-            read_message_history=True,
-        )
+        welcome_overwrites[unverified_role] = discord.PermissionOverwrite(view_channel=True, send_messages=False, read_message_history=True)
 
     member_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
         guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
@@ -2960,32 +2502,46 @@ async def designserver_cmd(
     if unverified_role:
         member_overwrites[unverified_role] = discord.PermissionOverwrite(view_channel=False)
     if verified_role:
-        member_overwrites[verified_role] = discord.PermissionOverwrite(
-            view_channel=True,
-            send_messages=True,
-            read_message_history=True,
-        )
+        member_overwrites[verified_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
 
-    built_layout = _build_theme_layout(theme, welcome_overwrites, member_overwrites)
+    built_layout = _build_theme_layout(theme, font, welcome_overwrites, member_overwrites)
     created_channels: list[str] = []
+    first_welcome_channel: discord.TextChannel | None = None
 
-    top_chans, top_ow = built_layout['top_channels']
+    top_chans, top_ow = built_layout["top_channels"]
     for ch_name, ch_topic in top_chans:
         ch = await _get_or_create_text_channel(guild, ch_name, category=None, topic=ch_topic, overwrites=top_ow)
         if ch:
             created_channels.append(ch.mention)
+            if first_welcome_channel is None:
+                first_welcome_channel = ch
 
-    for cat_name, cat_ow, ch_list in built_layout['categories']:
+    for cat_name, cat_ow, ch_list in built_layout["categories"]:
         cat = await _get_or_create_category(guild, cat_name, overwrites=cat_ow)
         for ch_name, ch_topic in ch_list:
             ch = await _get_or_create_text_channel(guild, ch_name, category=cat, topic=ch_topic, overwrites=cat_ow)
             if ch:
                 created_channels.append(ch.mention)
 
+    video_note = ""
+    if video is not None:
+        showcase_embed = discord.Embed(
+            title=f"💜 {apply_font('snow.hub // violet showcase', font)} 💜",
+            description=f"Theme: **{theme}** ・ Font: **{font}**",
+            color=PURPLE_COLOR,
+        )
+        showcase_embed.set_thumbnail(url=PURPLE_GIF_URL)
+        target_ch = first_welcome_channel or interaction.channel
+        try:
+            await _post_with_video(interaction, video, showcase_embed, target_channel=target_ch)
+            video_note = f"\n**video posted in:** {target_ch.mention}" if isinstance(target_ch, discord.abc.GuildChannel) else "\n**video posted.**"
+        except Exception as exc:
+            video_note = f"\n**video note:** couldn't post video (`{exc}`)"
+
     summary_lines = [
-        f"🎄 designed server with **{theme}** theme!",
+        f"💜 designed server with **{theme}** theme & **{font}** font!",
         f"**roles ready:** {', '.join(r.mention for r in created_roles.values()) or 'none'}",
-        f"**channels ready:** {', '.join(created_channels) or 'none'}",
+        f"**channels ready:** {', '.join(created_channels) or 'none'}{video_note}",
     ]
     if role_err:
         summary_lines.append(f"**note on roles:** {role_err}")
