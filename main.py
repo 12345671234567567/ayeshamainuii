@@ -511,10 +511,16 @@ def fancy(text):
     return "".join(part if i % 2 else part.translate(_SMALL_CAPS) for i, part in enumerate(parts))
 
 
+class PlainEmbed(discord.Embed):
+    """Embed that keeps normal lowercase text (skips the small-caps patch)."""
+
+
 _embed_to_dict = discord.Embed.to_dict
 
 
 def _fancy_embed_to_dict(self):
+    if isinstance(self, PlainEmbed):
+        return _embed_to_dict(self)
     data = copy.deepcopy(_embed_to_dict(self))
     for k in ("title", "description"):
         if k in data:
@@ -529,11 +535,12 @@ def _fancy_embed_to_dict(self):
 discord.Embed.to_dict = _fancy_embed_to_dict
 
 _button_to_dict = discord.ui.Button.to_component_dict
+_PLAIN_BUTTON_PREFIXES = ("snow_panel_", "snow_menu_")
 
 
 def _fancy_button_to_dict(self):
     data = dict(_button_to_dict(self))
-    if data.get("label"):
+    if data.get("label") and not str(data.get("custom_id", "")).startswith(_PLAIN_BUTTON_PREFIXES):
         data["label"] = fancy(data["label"])
     return data
 
@@ -1184,19 +1191,21 @@ def build_panel_embed(
     customer_role_id: str | None = None,
     owner_role: str | None = None,
 ) -> discord.Embed:
-    embed = discord.Embed(
-        title=f"₊˚ʚ 🦢 {_cute_font('snow.hub')} // swan lake control panel 🦢 ɞ˚₊",
+    embed = PlainEmbed(
+        title="🦢 snow.hub panel",
         description=(
-            f"🤍 *{_cute_font('welcome to snow.hub')}* 🤍 ‧₊˚ ⋅ 🫧\n"
-            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
-            "│ 🪶 pick a build button below to open your private menu \n"
-            "│ 🪷 **register** ・ 🪶 **get key** ・ 🪞 **get script** ・ 🤍 **reset hwid** \n"
-            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
+            "welcome! 🤍\n"
+            "press the button for the version you bought to open your menu.\n\n"
+            "🪶 **main** · pc script\n"
+            "📱 **mobile main** · mobile script\n"
+            "🎀 **skin changer** · pc skin changer\n"
+            "📱 **mobile skin** · mobile skin changer\n\n"
+            "*only you can see your menu, so it's safe to use here.*"
         ),
         color=SWAN_COLOR,
     )
     embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
-    embed.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ graceful swan access & loader hub 🤍")
+    embed.set_footer(text="snow.hub 🤍")
     return embed
 
 
@@ -1211,38 +1220,36 @@ def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     else:
         label = "main"
 
-    embed = discord.Embed(
-        title=f"₊˚ʚ 🦢 {_cute_font('snow.hub')} // {_cute_font(label)} 🦢 ɞ˚₊",
+    embed = PlainEmbed(
+        title=f"🦢 snow.hub · {label}",
         description=(
-            f"🤍 *{_cute_font(label + ' menu')}* 🤍 ‧₊˚ ⋅\n"
-            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
-            "│ 🪶 use the buttons below to manage your account, key, script, or hwid \n"
-            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
+            "first time here? go in order:\n"
+            "**register → get key → get script**"
         ),
         color=SWAN_COLOR,
     )
     embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
     embed.add_field(
-        name=f"🪷 ₊˚ {_cute_font('register')} ˚₊",
-        value="╰─ ˚₊· pick a username and password to create your account and get your `SNOW-...` key.",
+        name="🪷 register",
+        value="make your account with a username and password. you get your `SNOW-...` key.",
         inline=False,
     )
     embed.add_field(
-        name=f"🪶 ₊˚ {_cute_font('get key')} ˚₊",
-        value="╰─ ˚₊· verify your username and password to view your key.",
+        name="🔑 get key",
+        value="forgot your key? log in and it shows it again.",
         inline=False,
     )
     embed.add_field(
-        name=f"🪞 ₊˚ {_cute_font('get script')} ˚₊",
-        value=f"╰─ ˚₊· verify your login & key to get your **{label}** loader script.",
+        name="📜 get script",
+        value=f"log in with your key to get your **{label}** loader script. paste it into your executor.",
         inline=False,
     )
     embed.add_field(
-        name=f"🤍 ₊˚ {_cute_font('reset hwid')} ˚₊",
-        value="╰─ ˚₊· reset your bound hwid so you can use your key on a new device.",
+        name="🤍 reset hwid",
+        value="changed devices? reset your hwid so your key works on the new one (once a week).",
         inline=False,
     )
-    embed.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ {label} 🤍")
+    embed.set_footer(text=f"snow.hub · {label} 🤍")
     return embed
 
 
@@ -2385,7 +2392,7 @@ async def testwelcome_cmd(interaction: discord.Interaction):
     await interaction.followup.send(f"test welcome sent in {ch.mention}.", ephemeral=True)
 
 
-# ---------------- ROLE CREATOR & SERVER DESIGNER ----------------
+# ---------------- ROLE CREATOR ----------------
 def _parse_hex_color(raw: str | None) -> discord.Color:
     default_color = discord.Color.from_rgb(255, 182, 216)
     if not raw:
@@ -2394,168 +2401,6 @@ def _parse_hex_color(raw: str | None) -> discord.Color:
     if len(cleaned) == 6 and all(c in "0123456789abcdefABCDEF" for c in cleaned):
         return discord.Color(int(cleaned, 16))
     return default_color
-
-
-def _italic_font(text: str) -> str:
-    table = str.maketrans(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-        "𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆ＴＵＶＷＸＹＺ",
-    )
-    return text.translate(table)
-
-
-async def _get_or_create_role(
-    guild: discord.Guild,
-    name: str,
-    color: discord.Color,
-    hoist: bool = False,
-) -> tuple[discord.Role | None, str | None]:
-    existing = discord.utils.get(guild.roles, name=name)
-    if existing is not None:
-        return existing, None
-    try:
-        role = await guild.create_role(
-            name=name,
-            color=color,
-            hoist=hoist,
-            reason="snow.hub server design setup",
-        )
-        return role, None
-    except discord.Forbidden:
-        return None, "missing **Manage Roles** permission (or role hierarchy conflict)."
-    except Exception as exc:
-        return None, f"`{exc}`"
-
-
-async def _get_or_create_category(
-    guild: discord.Guild,
-    name: str,
-    overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] | None = None,
-) -> discord.CategoryChannel | None:
-    existing = discord.utils.get(guild.categories, name=name)
-    if existing is not None:
-        return existing
-    try:
-        return await guild.create_category(name=name, overwrites=overwrites, reason="snow.hub server design setup")
-    except Exception:
-        return None
-
-
-async def _get_or_create_text_channel(
-    guild: discord.Guild,
-    name: str,
-    category: discord.CategoryChannel | None = None,
-    topic: str | None = None,
-    overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] | None = None,
-) -> discord.TextChannel | None:
-    if category is not None:
-        for ch in category.text_channels:
-            if ch.name == name:
-                return ch
-    existing = discord.utils.get(guild.text_channels, name=name)
-    if existing is not None:
-        return existing
-    try:
-        return await guild.create_text_channel(
-            name=name,
-            category=category,
-            topic=topic,
-            overwrites=overwrites,
-            reason="snow.hub server design setup",
-        )
-    except Exception:
-        return None
-
-
-def _build_theme_layout(
-    theme: str,
-    welcome_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite],
-    member_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite],
-):
-    is_xmas = theme == 'christmas'
-    w_em = '🎅' if is_xmas else '♡'
-    info_em = '🎁' if is_xmas else '✦'
-    annc_em = '🤶' if is_xmas else '✿'
-    gen_em = '🦌' if is_xmas else '♡'
-    rules_em = '🍪' if is_xmas else '✧'
-    ga_em = '❄️' if is_xmas else '❀'
-    tr_em = '🌟' if is_xmas else '♡'
-    sug_em = '☃️' if is_xmas else '✿'
-    dh_em = '🎄' if is_xmas else '♡'
-    hc_em = '🔔' if is_xmas else '✧'
-    vouch_em = '🛷' if is_xmas else '♡'
-    proof_em = '🤶' if is_xmas else '🤍'
-    tkt_em = '🦌' if is_xmas else '🎀'
-
-    top_chans = [
-        (f'`♡ " `wlc{w_em}', 'welcome to the server'),
-    ]
-    cat_info_chans = [
-        (f'♡ " `info{info_em}', 'server info and overview'),
-        (f'. 8ε ` annc{annc_em}', 'announcements and updates'),
-        (f'general `+`{gen_em}', 'main chat'),
-        (f'. ın. {_italic_font("rules")} `+`{rules_em}', 'server rules'),
-        (f'give-away{ga_em}', 'giveaways and drops'),
-        (f'{_italic_font("trading")} ` {tr_em}', 'trading and deals'),
-        (f'♡ " `{_italic_font("suggest")}{sug_em}', 'suggestions'),
-        (f'{_italic_font("daily")} ` activity "', 'daily activity & events'),
-        ('media', 'clips, media, and screenshots'),
-        ('. 8ε ` hall " of " shade', 'hall of shade'),
-    ]
-    cat_games_chans = [
-        (f'{_italic_font("da")} `hood. . {dh_em}', 'da hood channels & info'),
-        (f'hc. {hc_em}', 'hood customs channels & info'),
-    ]
-    cat_purchase_chans = [
-        (f'{_italic_font("vouch")}{vouch_em}', 'vouches'),
-        (f'{_italic_font("proofs")}{proof_em}', 'payment and delivery proofs'),
-        (f'{_italic_font("tickets")}{tkt_em}', 'open a support ticket'),
-    ]
-    cat_panels_chans = [
-        (f'{_italic_font("main")}', 'main script panel'),
-        (f'-{_italic_font("skin")} ` changer', 'skin changer panel'),
-        ('hc', 'hood customs panel'),
-        (f'♡ `char', 'char panel'),
-    ]
-    cat_extra_chans = [
-        ('e. payments', 'payment methods'),
-        (f'{_italic_font("discounts")}.', 'discounts and promos'),
-        (f'{_italic_font("allies")}', 'server allies'),
-        (f'{_italic_font("executors")}', 'supported executors'),
-        (f'{_italic_font("tutorials")}', 'guides and tutorials'),
-        ('ui. suggestions', 'ui suggestions'),
-    ]
-    cat_showcase_chans = [
-        ('♡ ` main', 'main showcase'),
-        ('♡skin ` changer', 'skin changer showcase'),
-    ]
-
-    if is_xmas:
-        cat_info_name = '❄️ ₊˚ xmas & info ˚₊ 🎄'
-        cat_games_name = '🛷 ₊˚ xmas modes ˚₊ 🦌'
-        cat_purchase_name = 'purchase here 🎁'
-        cat_panels_name = 'THE PANELS ❄️'
-        cat_extra_name = 'winter hub ☃️'
-        cat_showcase_name = 'showcase 🎄'
-    else:
-        cat_info_name = '₊˚ information ˚₊'
-        cat_games_name = '₊˚ games ˚₊'
-        cat_purchase_name = 'purchase here'
-        cat_panels_name = 'THE PANELS'
-        cat_extra_name = '₊˚ extra ˚₊'
-        cat_showcase_name = '₊˚ showcase ˚₊'
-
-    return {
-        'top_channels': (top_chans, welcome_overwrites),
-        'categories': [
-            (cat_info_name, member_overwrites, cat_info_chans),
-            (cat_games_name, member_overwrites, cat_games_chans),
-            (cat_purchase_name, member_overwrites, cat_purchase_chans),
-            (cat_panels_name, member_overwrites, cat_panels_chans),
-            (cat_extra_name, member_overwrites, cat_extra_chans),
-            (cat_showcase_name, member_overwrites, cat_showcase_chans),
-        ],
-    }
 
 
 @bot.tree.command(name="makerole", description="create a new role in the server with a custom color")
@@ -2614,143 +2459,6 @@ async def makerole_cmd(
         f"♡ created role {new_role.mention} (`#{parsed_color.value:06x}`){assigned_note}.",
         ephemeral=True,
     )
-
-
-@bot.tree.command(name="designserver", description="create core roles, categories, and channels for your server layout")
-@app_commands.describe(
-    theme="visual style preset: pastel, christmas, dark, or minimal (default: christmas)",
-    wipe_existing="delete existing channels/categories first before building (default: false)",
-)
-@app_commands.choices(
-    theme=[
-        app_commands.Choice(name="christmas", value="christmas"),
-        app_commands.Choice(name="pastel", value="pastel"),
-        app_commands.Choice(name="dark", value="dark"),
-        app_commands.Choice(name="minimal", value="minimal"),
-    ]
-)
-async def designserver_cmd(
-    interaction: discord.Interaction,
-    theme: str = "christmas",
-    wipe_existing: bool = False,
-):
-    if not is_staff(interaction):
-        await interaction.response.send_message("you do not have permission to design the server.", ephemeral=True)
-        return
-    if interaction.guild is None:
-        await interaction.response.send_message("this command can only be used inside a server.", ephemeral=True)
-        return
-
-    guild = interaction.guild
-    await interaction.response.defer(ephemeral=True)
-
-    palette_map: Dict[str, Dict[str, discord.Color]] = {
-        "christmas": {
-            "owner": discord.Color.from_rgb(255, 77, 109),
-            "staff": discord.Color.from_rgb(92, 214, 136),
-            "verified": discord.Color.from_rgb(255, 215, 226),
-            "unverified": discord.Color.from_rgb(175, 185, 198),
-            "buyer": discord.Color.from_rgb(255, 194, 110),
-        },
-        "pastel": {
-            "owner": discord.Color.from_rgb(255, 150, 198),
-            "staff": discord.Color.from_rgb(214, 180, 255),
-            "verified": discord.Color.from_rgb(255, 196, 224),
-            "unverified": discord.Color.from_rgb(185, 185, 195),
-            "buyer": discord.Color.from_rgb(255, 214, 235),
-        },
-        "dark": {
-            "owner": discord.Color.from_rgb(245, 110, 165),
-            "staff": discord.Color.from_rgb(155, 125, 245),
-            "verified": discord.Color.from_rgb(140, 215, 255),
-            "unverified": discord.Color.from_rgb(110, 115, 125),
-            "buyer": discord.Color.from_rgb(255, 175, 205),
-        },
-        "minimal": {
-            "owner": discord.Color.from_rgb(235, 235, 240),
-            "staff": discord.Color.from_rgb(190, 195, 205),
-            "verified": discord.Color.from_rgb(210, 215, 225),
-            "unverified": discord.Color.from_rgb(130, 135, 145),
-            "buyer": discord.Color.from_rgb(225, 210, 220),
-        },
-    }
-    colors = palette_map.get(theme, palette_map["christmas"])
-
-    if wipe_existing:
-        for ch in list(guild.channels):
-            try:
-                await ch.delete(reason=f"Wiped via /designserver by {interaction.user}")
-            except Exception:
-                pass
-
-    is_xmas = theme == 'christmas'
-    role_specs = [
-        (f"{'🎅 ' if is_xmas else '♡ '}owner", colors['owner'], True),
-        (f"{'🎄 ' if is_xmas else '✿ '}staff", colors['staff'], True),
-        (f"{'❄️ ' if is_xmas else '🤍 '}verified", colors['verified'], False),
-        (f"{'🎁 ' if is_xmas else ''}buyer", colors['buyer'], True),
-        ('unverified', colors['unverified'], False),
-    ]
-
-    created_roles: Dict[str, discord.Role] = {}
-    role_err: str | None = None
-    for r_name, r_col, r_hoist in role_specs:
-        r_obj, err = await _get_or_create_role(guild, r_name, r_col, hoist=r_hoist)
-        if r_obj:
-            created_roles[r_name] = r_obj
-        elif err and not role_err:
-            role_err = err
-
-    verified_role = created_roles.get(f"{'❄️ ' if is_xmas else '🤍 '}verified")
-    unverified_role = created_roles.get('unverified')
-
-    welcome_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False, read_message_history=True)
-    }
-    if unverified_role:
-        welcome_overwrites[unverified_role] = discord.PermissionOverwrite(
-            view_channel=True,
-            send_messages=False,
-            read_message_history=True,
-        )
-
-    member_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
-    }
-    if unverified_role:
-        member_overwrites[unverified_role] = discord.PermissionOverwrite(view_channel=False)
-    if verified_role:
-        member_overwrites[verified_role] = discord.PermissionOverwrite(
-            view_channel=True,
-            send_messages=True,
-            read_message_history=True,
-        )
-
-    built_layout = _build_theme_layout(theme, welcome_overwrites, member_overwrites)
-    created_channels: list[str] = []
-
-    top_chans, top_ow = built_layout['top_channels']
-    for ch_name, ch_topic in top_chans:
-        ch = await _get_or_create_text_channel(guild, ch_name, category=None, topic=ch_topic, overwrites=top_ow)
-        if ch:
-            created_channels.append(ch.mention)
-
-    for cat_name, cat_ow, ch_list in built_layout['categories']:
-        cat = await _get_or_create_category(guild, cat_name, overwrites=cat_ow)
-        for ch_name, ch_topic in ch_list:
-            ch = await _get_or_create_text_channel(guild, ch_name, category=cat, topic=ch_topic, overwrites=cat_ow)
-            if ch:
-                created_channels.append(ch.mention)
-
-    summary_lines = [
-        f"🎄 designed server with **{theme}** theme!",
-        f"**roles ready:** {', '.join(r.mention for r in created_roles.values()) or 'none'}",
-        f"**channels ready:** {', '.join(created_channels) or 'none'}",
-    ]
-    if role_err:
-        summary_lines.append(f"**note on roles:** {role_err}")
-
-    await interaction.followup.send("\n".join(summary_lines), ephemeral=True)
 
 
 # ---------------- RUN BOTH TOGETHER ----------------
