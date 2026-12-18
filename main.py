@@ -9,6 +9,7 @@ import string
 import re
 import copy
 import time
+import traceback
 from pathlib import Path
 from typing import Any, Dict
 
@@ -148,8 +149,13 @@ def _kick_watcher(key: str, hwid: str) -> str:
             local res = req({{ Url = "{PUBLIC_BASE_URL}/heartbeat", Method = "POST", Headers = {{ ["Content-Type"] = "application/json" }}, Body = {body} }})
             return hs:JSONDecode(res.Body)
         end)
-        if ok and data and data.kick then
-            player:Kick("You have been kicked by snow.hub staff.")
+        if ok and type(data) == "table" and data.kick then
+            local reason = data.reason or "You have been kicked by snow.hub staff."
+            pcall(function() player:Kick(reason) end)
+            task.wait(2)
+            if player.Parent then
+                pcall(function() game:Shutdown() end)
+            end
             break
         end
     end
@@ -224,6 +230,13 @@ async def _fetch_discord_profile(discord_id: str) -> dict[str, str]:
 LAST_SEEN: Dict[str, float] = {}  # key -> last heartbeat from a running script
 
 
+PLAYER_ONLINE_SECONDS = 20  # the script pings every 3s, so this is a generous "is online" window
+
+
+def _is_online(key: str) -> bool:
+    return time.time() - LAST_SEEN.get(key, 0) <= PLAYER_ONLINE_SECONDS
+
+
 class LogActionView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -248,31 +261,62 @@ class LogActionView(discord.ui.View):
         key, entry = target
         entry["revoked"] = True
         save_db(db)
-        await interaction.response.send_message(f"revoked key `{key}`.", ephemeral=True)
+        note = " the player is online right now and will be kicked within a few seconds." if _is_online(key) else ""
+        await interaction.response.send_message(f"revoked key `{key}`.{note}", ephemeral=True)
 
-    @discord.ui.button(label="🦢 kick now", style=discord.ButtonStyle.secondary, custom_id="snow_log_kick_player")
+    @discord.ui.button(label="🦢 kick player", style=discord.ButtonStyle.secondary, custom_id="snow_log_kick_player")
     async def kick_player_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         target = await self._target(interaction)
         if not target:
             return
         key, entry = target
-        if time.time() - LAST_SEEN.get(key, 0) > 15:
-            await interaction.response.send_message("that player isn't connected right now, so there's nothing to kick.", ephemeral=True)
+        if not _is_online(key):
+            await interaction.response.send_message(
+                "that player isn't connected right now (no heartbeat from their script), so there's nothing to kick.",
+                ephemeral=True,
+            )
             return
         await interaction.response.defer(ephemeral=True)
         entry["kick_now"] = True
         save_db(db)
-        for _ in range(20):
+        for _ in range(24):  # the script checks in every 3s, so this normally takes <3s
             await asyncio.sleep(0.5)
             if not entry.get("kick_now"):
-                await interaction.followup.send(f"kick delivered to key `{key}`.", ephemeral=True)
+                await interaction.followup.send(f"kicked the player using key `{key}`.", ephemeral=True)
                 return
         entry.pop("kick_now", None)
         save_db(db)
         await interaction.followup.send("no response from the player's script. they may have just left.", ephemeral=True)
 
 
-async def send_loader_log(
+def _clip(value: Any, limit: int = 1000) -> str:
+    return str(value)[:limit]
+
+
+def _clean(value: Any, limit: int = 64) -> str:
+    """Client-sent text -> single line, no backticks, length-limited."""
+    return str(value or "").replace("`", "'").replace("\n", " ").replace("\r", " ").strip()[:limit]
+
+
+_BG_TASKS: set = set()
+
+
+def _spawn(coro) -> asyncio.Task:
+    """Run a coroutine in the background and keep a reference so it isn't garbage collected."""
+    task = asyncio.create_task(coro)
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+    return task
+
+
+def _log_channel_id() -> str:
+    saved = str(db.get("log_channel_id") or "").strip()
+    if saved.isdigit():
+        return saved
+    return LOG_CHANNEL_ID if LOG_CHANNEL_ID.isdigit() else ""
+
+
+async def _build_log_embed(
     event_title: str,
     description: str,
     username: str | None = None,
@@ -281,61 +325,90 @@ async def send_loader_log(
     roblox_id: str | None = None,
     discord_id: str | None = None,
     color_rgb: tuple[int, int, int] = (248, 187, 214),
-) -> None:
-    rbx_prof = await _fetch_roblox_profile(roblox_id or "")
-    dc_prof = await _fetch_discord_profile(discord_id or "")
+    player_name: str = "",
+    display_name: str = "",
+    place_id: str = "",
+    job_id: str = "",
+) -> Dict[str, Any]:
+    rid = _clean(roblox_id, 20)
+    rbx_prof, dc_prof = await asyncio.gather(
+        _fetch_roblox_profile(rid),
+        _fetch_discord_profile(discord_id or ""),
+    )
+
+    # the roblox web api can fail or be rate limited, so names sent by the script itself fill the gaps
+    rbx_name = rbx_prof.get("name") or _clean(player_name, 40)
+    rbx_display = rbx_prof.get("display_name") or _clean(display_name, 40)
+    if rid.isdigit():
+        label = rbx_display or rbx_name or rid
+        handle = f" (@{rbx_name})" if rbx_name and rbx_name != label else ""
+        rbx_text = f"[{label}{handle}](https://www.roblox.com/users/{rid}/profile)"
+    elif rbx_name:
+        rbx_text = f"`{rbx_name}`"
+    else:
+        rbx_text = "none (the script didn't send a roblox user)"
 
     dc_text = "none"
     if dc_prof:
         dc_name = dc_prof.get("display_name") or dc_prof.get("username") or dc_prof["id"]
         dc_text = f"[{dc_name}]({dc_prof['profile_url']}) ({dc_prof.get('mention', dc_prof['id'])})"
 
-    rbx_text = "none"
-    if rbx_prof:
-        rbx_name = rbx_prof.get("display_name") or rbx_prof.get("name") or rbx_prof["id"]
-        rbx_handle = f"@{rbx_prof['name']}" if rbx_prof.get("name") else rbx_prof["id"]
-        rbx_text = f"[{rbx_name} ({rbx_handle})]({rbx_prof['profile_url']})"
-
-    fields = []
+    fields = [{"name": "player", "value": _clip(rbx_text), "inline": False}]
+    if rid.isdigit():
+        fields.append({"name": "roblox id", "value": f"`{rid}`", "inline": True})
     if username:
-        fields.append({"name": "username", "value": f"`{username}`", "inline": True})
+        fields.append({"name": "script account", "value": f"`{_clean(username, 60)}`", "inline": True})
     if key:
-        fields.append({"name": "key", "value": f"`{key}`", "inline": True})
-    fields.append({"name": "discord profile", "value": dc_text, "inline": False})
-    fields.append({"name": "roblox profile", "value": rbx_text, "inline": False})
-    if roblox_id and roblox_id.isdigit():
-        fields.append({"name": "roblox id", "value": f"`{roblox_id}`", "inline": True})
+        fields.append({"name": "key", "value": f"`{_clean(key, 60)}`", "inline": True})
+    fields.append({"name": "discord", "value": _clip(dc_text), "inline": False})
+    pid = _clean(place_id, 20)
+    if pid.isdigit():
+        fields.append({"name": "game", "value": f"[{pid}](https://www.roblox.com/games/{pid})", "inline": True})
+    jid = _clean(job_id, 60)
+    if jid:
+        fields.append({"name": "server id", "value": f"`{jid}`", "inline": True})
     if hwid:
-        fields.append({"name": "hwid", "value": f"`{hwid}`", "inline": False})
+        fields.append({"name": "hwid", "value": f"`{_clean(hwid, 200)}`", "inline": False})
 
-    thumb_url = rbx_prof.get("avatar_url") or dc_prof.get("avatar_url") or ""
     embed_dict: Dict[str, Any] = {
         "title": event_title,
         "description": description,
         "color": (color_rgb[0] << 16) + (color_rgb[1] << 8) + color_rgb[2],
         "fields": fields,
     }
+    thumb_url = rbx_prof.get("avatar_url") or dc_prof.get("avatar_url") or ""
     if thumb_url:
         embed_dict["thumbnail"] = {"url": thumb_url}
+    return embed_dict
 
-    if LOG_CHANNEL_ID and LOG_CHANNEL_ID.isdigit():
+
+async def _deliver_log_embed(embed_dict: Dict[str, Any], key: str = "", roblox_id: str = "") -> tuple[bool, str]:
+    """Post a log embed. Returns (ok, human readable detail) so failures are never silent."""
+    errors: list[str] = []
+    chan_id = _log_channel_id()
+    if chan_id:
         try:
-            ch = bot.get_channel(int(LOG_CHANNEL_ID))
+            ch = bot.get_channel(int(chan_id))
             if ch is None:
-                ch = await bot.fetch_channel(int(LOG_CHANNEL_ID))
+                ch = await bot.fetch_channel(int(chan_id))
             msg = await ch.send(embed=discord.Embed.from_dict(embed_dict), view=LogActionView())
             db.setdefault("logs", {})[str(msg.id)] = {"key": key or "", "roblox_id": roblox_id or ""}
             save_db(db)
-            return
+            return True, f"sent to <#{chan_id}>"
+        except discord.Forbidden:
+            errors.append(f"i'm missing permissions in <#{chan_id}> (needs View Channel, Send Messages and Embed Links)")
+        except discord.NotFound:
+            errors.append(f"channel `{chan_id}` was not found (wrong id, or i'm not in that server)")
         except Exception as exc:
-            print(f"log channel send failed: {exc}")
+            errors.append(f"{type(exc).__name__}: {exc}")
+    else:
+        errors.append("no log channel is set (run /setlogchannel)")
 
     if LOG_WEBHOOK_URL:
         try:
             import urllib.request
 
-            payload = {"embeds": [embed_dict]}
-            data_bytes = json.dumps(payload).encode("utf-8")
+            data_bytes = json.dumps({"embeds": [embed_dict]}).encode("utf-8")
 
             def _post():
                 req_obj = urllib.request.Request(
@@ -351,8 +424,43 @@ async def send_loader_log(
                     resp.read()
 
             await asyncio.to_thread(_post)
-        except Exception:
-            pass
+            return True, "sent through the webhook (webhook logs can't have kick/revoke buttons)"
+        except Exception as exc:
+            errors.append(f"webhook failed: {type(exc).__name__}: {exc}")
+
+    return False, "; ".join(errors)
+
+
+async def send_loader_log(
+    event_title: str,
+    description: str,
+    username: str | None = None,
+    key: str | None = None,
+    hwid: str | None = None,
+    roblox_id: str | None = None,
+    discord_id: str | None = None,
+    color_rgb: tuple[int, int, int] = (248, 187, 214),
+    player_name: str = "",
+    display_name: str = "",
+    place_id: str = "",
+    job_id: str = "",
+) -> None:
+    try:
+        embed_dict = await _build_log_embed(
+            event_title, description, username=username, key=key, hwid=hwid, roblox_id=roblox_id,
+            discord_id=discord_id, color_rgb=color_rgb, player_name=player_name,
+            display_name=display_name, place_id=place_id, job_id=job_id,
+        )
+        ok, detail = await _deliver_log_embed(embed_dict, key or "", roblox_id or "")
+        if not ok:
+            print(f"[snow.hub] log NOT delivered: {detail}")
+    except Exception:
+        traceback.print_exc()
+
+
+def log_event(*args, **kwargs) -> None:
+    """Fire-and-forget: a slow or failing log must never delay or break /loader."""
+    _spawn(send_loader_log(*args, **kwargs))
 
 
 # ---------------- FASTAPI APP ----------------
@@ -373,9 +481,15 @@ async def get_loader(request: Request):
     hwid = str(body.get("hwid", "")).strip()
     roblox_id = str(body.get("user_id", "")).strip()
     variant = _normalize_variant(str(body.get("variant", "main")))
+    client_info = {
+        "player_name": _clean(body.get("player_name"), 40),
+        "display_name": _clean(body.get("display_name"), 40),
+        "place_id": _clean(body.get("place_id"), 20),
+        "job_id": _clean(body.get("job_id"), 60),
+    }
 
     if not key or key not in db["keys"]:
-        await send_loader_log(
+        log_event(
             "snow.hub // invalid key attempt",
             "someone tried to run the loader with an unknown key.",
             username=username or "unknown",
@@ -383,6 +497,7 @@ async def get_loader(request: Request):
             hwid=hwid or "none",
             roblox_id=roblox_id or "none",
             color_rgb=(235, 110, 130),
+            **client_info,
         )
         return {"success": False, "reason": "Invalid key"}
 
@@ -391,7 +506,7 @@ async def get_loader(request: Request):
     discord_uid = str(entry.get("discord_id") or "")
 
     if entry.get("revoked"):
-        await send_loader_log(
+        log_event(
             "snow.hub // revoked key attempt",
             "a revoked key was used in the loader.",
             username=resolved_user,
@@ -400,6 +515,7 @@ async def get_loader(request: Request):
             roblox_id=roblox_id or "none",
             discord_id=discord_uid or None,
             color_rgb=(235, 110, 130),
+            **client_info,
         )
         return {"success": False, "reason": "Key revoked"}
 
@@ -412,7 +528,7 @@ async def get_loader(request: Request):
             entry["username"] = username
         save_db(db)
     elif bound_hwid != hwid:
-        await send_loader_log(
+        log_event(
             "snow.hub // hwid mismatch alert",
             "script was executed on a different device/hwid than the bound device.",
             username=resolved_user,
@@ -421,6 +537,7 @@ async def get_loader(request: Request):
             roblox_id=roblox_id or "none",
             discord_id=discord_uid or None,
             color_rgb=(240, 120, 140),
+            **client_info,
         )
         return {"success": False, "reason": "HWID mismatch"}
 
@@ -443,7 +560,7 @@ async def get_loader(request: Request):
     raw_script = _kick_watcher(key, hwid) + target_payload.read_text(encoding="utf-8")
     wrapped = wrap_luau_payload(raw_script, key)
 
-    await send_loader_log(
+    log_event(
         f"snow.hub // {variant} script executed",
         f"user verified and loaded snow.hub ({variant}) payload.",
         username=resolved_user,
@@ -452,6 +569,7 @@ async def get_loader(request: Request):
         roblox_id=roblox_id or "none",
         discord_id=discord_uid or None,
         color_rgb=(248, 187, 214),
+        **client_info,
     )
 
     return {
@@ -463,15 +581,20 @@ async def get_loader(request: Request):
 
 @app.post("/heartbeat")
 async def heartbeat(request: Request):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return {"kick": False}
     key = str(body.get("key", ""))
     entry = db["keys"].get(key)
     if not entry or str(body.get("hwid", "")) != str(entry.get("hwid")):
         return {"kick": False}
     LAST_SEEN[key] = time.time()
+    if entry.get("revoked"):
+        return {"kick": True, "reason": "Your key was revoked by snow.hub staff."}
     if entry.pop("kick_now", None):
         save_db(db)
-        return {"kick": True}
+        return {"kick": True, "reason": "You have been kicked by snow.hub staff."}
     return {"kick": False}
 
 
@@ -511,16 +634,10 @@ def fancy(text):
     return "".join(part if i % 2 else part.translate(_SMALL_CAPS) for i, part in enumerate(parts))
 
 
-class PlainEmbed(discord.Embed):
-    """Embed that keeps normal lowercase text (skips the small-caps patch)."""
-
-
 _embed_to_dict = discord.Embed.to_dict
 
 
 def _fancy_embed_to_dict(self):
-    if isinstance(self, PlainEmbed):
-        return _embed_to_dict(self)
     data = copy.deepcopy(_embed_to_dict(self))
     for k in ("title", "description"):
         if k in data:
@@ -535,12 +652,11 @@ def _fancy_embed_to_dict(self):
 discord.Embed.to_dict = _fancy_embed_to_dict
 
 _button_to_dict = discord.ui.Button.to_component_dict
-_PLAIN_BUTTON_PREFIXES = ("snow_panel_", "snow_menu_")
 
 
 def _fancy_button_to_dict(self):
     data = dict(_button_to_dict(self))
-    if data.get("label") and not str(data.get("custom_id", "")).startswith(_PLAIN_BUTTON_PREFIXES):
+    if data.get("label"):
         data["label"] = fancy(data["label"])
     return data
 
@@ -796,6 +912,49 @@ async def revoke_cmd(interaction: discord.Interaction, user: discord.User, reset
         await interaction.response.send_message(f"Reset HWID for {user.mention} ({changed} key(s)).", ephemeral=True)
     else:
         await interaction.response.send_message(f"Revoked {changed} key(s) for {user.mention}.", ephemeral=True)
+
+
+@bot.tree.command(name="setlogchannel", description="set the channel where script execution logs are posted")
+@app_commands.describe(channel="text channel for the logs")
+async def setlogchannel_cmd(interaction: discord.Interaction, channel: discord.TextChannel):
+    if not is_staff(interaction):
+        await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
+        return
+    perms = channel.permissions_for(channel.guild.me)
+    missing = [
+        name
+        for name, has in (
+            ("view channel", perms.view_channel),
+            ("send messages", perms.send_messages),
+            ("embed links", perms.embed_links),
+        )
+        if not has
+    ]
+    db["log_channel_id"] = str(channel.id)
+    save_db(db)
+    if missing:
+        text = f"saved {channel.mention} as the log channel, but i'm missing **{', '.join(missing)}** there. logs won't send until that's fixed."
+    else:
+        text = f"logs will now be posted in {channel.mention}. run `/testlog` to check it."
+    await interaction.response.send_message(text, ephemeral=True)
+
+
+@bot.tree.command(name="testlog", description="send a test log to the log channel and show the exact error if it fails")
+async def testlog_cmd(interaction: discord.Interaction):
+    if not is_staff(interaction):
+        await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    embed_dict = await _build_log_embed(
+        "snow.hub // test log",
+        "if you can see this, logging works.",
+        username="test",
+        hwid="test-hwid",
+        discord_id=str(interaction.user.id),
+        player_name="test_player",
+    )
+    ok, detail = await _deliver_log_embed(embed_dict)
+    await interaction.followup.send(("test log sent: " if ok else "test log FAILED: ") + detail, ephemeral=True)
 
 
 # ---------------- MODERATION & GIVEAWAY COMMANDS ----------------
@@ -1191,21 +1350,19 @@ def build_panel_embed(
     customer_role_id: str | None = None,
     owner_role: str | None = None,
 ) -> discord.Embed:
-    embed = PlainEmbed(
-        title="🦢 snow.hub panel",
+    embed = discord.Embed(
+        title=f"₊˚ʚ 🦢 {_cute_font('snow.hub')} // swan lake control panel 🦢 ɞ˚₊",
         description=(
-            "welcome! 🤍\n"
-            "press the button for the version you bought to open your menu.\n\n"
-            "🪶 **main** · pc script\n"
-            "📱 **mobile main** · mobile script\n"
-            "🎀 **skin changer** · pc skin changer\n"
-            "📱 **mobile skin** · mobile skin changer\n\n"
-            "*only you can see your menu, so it's safe to use here.*"
+            f"🤍 *{_cute_font('welcome to snow.hub')}* 🤍 ‧₊˚ ⋅ 🫧\n"
+            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
+            "│ 🪶 pick a build button below to open your private menu \n"
+            "│ 🪷 **register** ・ 🪶 **get key** ・ 🪞 **get script** ・ 🤍 **reset hwid** \n"
+            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
         ),
         color=SWAN_COLOR,
     )
     embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
-    embed.set_footer(text="snow.hub 🤍")
+    embed.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ graceful swan access & loader hub 🤍")
     return embed
 
 
@@ -1220,36 +1377,38 @@ def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     else:
         label = "main"
 
-    embed = PlainEmbed(
-        title=f"🦢 snow.hub · {label}",
+    embed = discord.Embed(
+        title=f"₊˚ʚ 🦢 {_cute_font('snow.hub')} // {_cute_font(label)} 🦢 ɞ˚₊",
         description=(
-            "first time here? go in order:\n"
-            "**register → get key → get script**"
+            f"🤍 *{_cute_font(label + ' menu')}* 🤍 ‧₊˚ ⋅\n"
+            "╭─────────── ⋆ 🦢 ⋆ ───────────╮\n"
+            "│ 🪶 use the buttons below to manage your account, key, script, or hwid \n"
+            "╰─────────── ⋆ 🪷 ⋆ ───────────╯"
         ),
         color=SWAN_COLOR,
     )
     embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
     embed.add_field(
-        name="🪷 register",
-        value="make your account with a username and password. you get your `SNOW-...` key.",
+        name=f"🪷 ₊˚ {_cute_font('register')} ˚₊",
+        value="╰─ ˚₊· pick a username and password to create your account and get your `SNOW-...` key.",
         inline=False,
     )
     embed.add_field(
-        name="🔑 get key",
-        value="forgot your key? log in and it shows it again.",
+        name=f"🪶 ₊˚ {_cute_font('get key')} ˚₊",
+        value="╰─ ˚₊· verify your username and password to view your key.",
         inline=False,
     )
     embed.add_field(
-        name="📜 get script",
-        value=f"log in with your key to get your **{label}** loader script. paste it into your executor.",
+        name=f"🪞 ₊˚ {_cute_font('get script')} ˚₊",
+        value=f"╰─ ˚₊· verify your login & key to get your **{label}** loader script.",
         inline=False,
     )
     embed.add_field(
-        name="🤍 reset hwid",
-        value="changed devices? reset your hwid so your key works on the new one (once a week).",
+        name=f"🤍 ₊˚ {_cute_font('reset hwid')} ˚₊",
+        value="╰─ ˚₊· reset your bound hwid so you can use your key on a new device.",
         inline=False,
     )
-    embed.set_footer(text=f"snow.hub · {label} 🤍")
+    embed.set_footer(text=f"🤍 {_cute_font('snow.hub')} ~ {label} 🤍")
     return embed
 
 
@@ -1289,7 +1448,8 @@ def _build_loader_snippet(key: str, username: str = "user", variant: str = "main
         f'local KEY = "{key}"\n'
         f'local VARIANT = "{v_clean}"\n'
         'local HWID = (gethwid and tostring(gethwid())) or tostring(game:GetService("RbxAnalyticsService"):GetClientId())\n'
-        'local HttpService = game:GetService("HttpService")\n\n'
+        'local HttpService = game:GetService("HttpService")\n'
+        'local LP = game:GetService("Players").LocalPlayer\n\n'
         'local ok, response = pcall(function()\n'
         '    local request = request or (syn and syn.request) or (http and http.request) or (fluxus and fluxus.request) or http_request\n'
         '    if not request then error("Executor does not support HTTP requests.") end\n'
@@ -1297,7 +1457,7 @@ def _build_loader_snippet(key: str, username: str = "user", variant: str = "main
         f'        Url = "{PUBLIC_BASE_URL}/loader",\n'
         '        Method = "POST",\n'
         '        Headers = { ["Content-Type"] = "application/json" },\n'
-        '        Body = HttpService:JSONEncode({ username = USERNAME, key = KEY, hwid = HWID, variant = VARIANT, user_id = tostring(game:GetService("Players").LocalPlayer.UserId) })\n'
+        '        Body = HttpService:JSONEncode({ username = USERNAME, key = KEY, hwid = HWID, variant = VARIANT, user_id = tostring(LP.UserId), player_name = LP.Name, display_name = LP.DisplayName, place_id = tostring(game.PlaceId), job_id = tostring(game.JobId) })\n'
         '    })\n'
         'end)\n\n'
         'if not ok then error("[snow.hub] Could not reach server: " .. tostring(response)) end\n\n'
@@ -1712,6 +1872,41 @@ class SnowPanelView(discord.ui.View):
         )
 
 
+VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
+
+
+def _check_video(video: discord.Attachment, guild: discord.Guild | None) -> str | None:
+    """Returns an error message if the picked file can't be posted, else None."""
+    name = (video.filename or "").lower()
+    ctype = (video.content_type or "").lower()
+    if not (ctype.startswith("video/") or name.endswith(VIDEO_EXTS)):
+        return "that file isn't a video. use .mp4, .mov, .webm or .mkv."
+    limit = getattr(guild, "filesize_limit", None) or 10 * 1024 * 1024
+    if video.size > limit:
+        return (
+            f"that video is **{video.size / 1048576:.1f} MB** but this server only allows "
+            f"**{limit / 1048576:.0f} MB** uploads, so i can't re-post it. compress it and try again."
+        )
+    return None
+
+
+async def _post_with_video(
+    interaction: discord.Interaction,
+    video: discord.Attachment,
+    embed: discord.Embed,
+    view: discord.ui.View,
+    content: str | None = None,
+) -> discord.Message:
+    """Re-uploads the picked video into the channel together with the embed and buttons.
+    Must be called instead of a normal response; it defers (ephemeral) first because downloading takes time."""
+    await interaction.response.defer(ephemeral=True)
+    channel = interaction.channel
+    if channel is None:
+        raise RuntimeError("i can't see this channel to post in it")
+    file = await video.to_file()
+    return await channel.send(content=content, embed=embed, view=view, file=file)
+
+
 def _parse_id_tokens(raw: str | None) -> set[str]:
     if not raw:
         return set()
@@ -1741,6 +1936,7 @@ def _resolve_role_ids(raw: str | None, guild: discord.Guild | None) -> set[str]:
     mobile_skin_access="role id(s), mention(s), or role name(s) for mobile skin changer",
     owner_id="owner user id(s) or mention(s)",
     owner_role="owner role id(s), mention(s), or role name(s)",
+    video="optional video file to post with the panel (pick it from your files)",
 )
 async def panel_cmd(
     interaction: discord.Interaction,
@@ -1750,10 +1946,16 @@ async def panel_cmd(
     mobile_skin_access: str | None = None,
     owner_id: str | None = None,
     owner_role: str | None = None,
+    video: discord.Attachment | None = None,
 ):
     if not is_staff(interaction):
         await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
         return
+    if video is not None:
+        video_err = _check_video(video, interaction.guild)
+        if video_err:
+            await interaction.response.send_message(video_err, ephemeral=True)
+            return
 
     global OWNER_IDS, OWNER_ROLE_IDS, PANEL_ROLE_IDS, MOBILE_ROLE_IDS, SKIN_CHANGER_ROLE_IDS, MOBILE_SKIN_CHANGER_ROLE_IDS
     if owner_id is not None:
@@ -1770,6 +1972,15 @@ async def panel_cmd(
         MOBILE_SKIN_CHANGER_ROLE_IDS = _resolve_role_ids(mobile_skin_access, interaction.guild)
 
     _save_access_to_db()
+
+    if video is not None:
+        try:
+            await _post_with_video(interaction, video, build_panel_embed(), SnowPanelView())
+        except Exception as exc:
+            await interaction.followup.send(f"couldn't post the panel with the video: `{exc}`", ephemeral=True)
+            return
+        await interaction.followup.send("panel posted with your video.", ephemeral=True)
+        return
 
     await interaction.response.send_message(
         embed=build_panel_embed(),
@@ -2285,6 +2496,7 @@ class VerifyPanelView(discord.ui.View):
     title="optional custom title for the verification embed",
     video_url="optional video link (like a direct .mp4/.mov or video URL) to include",
     emoji="emoji members can react with to get verified (default: 🦢)",
+    video="optional video file to post above the verify panel (pick it from your files)",
 )
 async def verifypanel_cmd(
     interaction: discord.Interaction,
@@ -2293,6 +2505,7 @@ async def verifypanel_cmd(
     title: str | None = None,
     video_url: str | None = None,
     emoji: str | None = "🦢",
+    video: discord.Attachment | None = None,
 ):
     if not is_staff(interaction):
         await interaction.response.send_message("you do not have permission to post a verification panel.", ephemeral=True)
@@ -2300,6 +2513,12 @@ async def verifypanel_cmd(
     if interaction.guild is None:
         await interaction.response.send_message("this command can only be used inside a server.", ephemeral=True)
         return
+
+    if video is not None:
+        video_err = _check_video(video, interaction.guild)
+        if video_err:
+            await interaction.response.send_message(video_err, ephemeral=True)
+            return
 
     panel_title = (title or "snow.hub // verification").strip()
     clean_video = (video_url or "").strip()
@@ -2309,12 +2528,23 @@ async def verifypanel_cmd(
     if clean_video:
         content_parts.append(clean_video)
 
-    await interaction.response.send_message(
-        content="\n".join(content_parts) if content_parts else None,
-        embed=_build_verify_panel_embed(panel_title, emoji=clean_emoji, video_url=clean_video),
-        view=VerifyPanelView(),
+    verify_content = "\n".join(content_parts) if content_parts else None
+    verify_embed = _build_verify_panel_embed(
+        panel_title, emoji=clean_emoji, video_url=clean_video or (video.filename if video else "")
     )
-    sent_msg = await interaction.original_response()
+    if video is not None:
+        try:
+            sent_msg = await _post_with_video(interaction, video, verify_embed, VerifyPanelView(), content=verify_content)
+        except Exception as exc:
+            await interaction.followup.send(f"couldn't post the verify panel with the video: `{exc}`", ephemeral=True)
+            return
+    else:
+        await interaction.response.send_message(
+            content=verify_content,
+            embed=verify_embed,
+            view=VerifyPanelView(),
+        )
+        sent_msg = await interaction.original_response()
 
     db.setdefault("verify", {})[str(interaction.guild.id)] = {
         "verified_role_id": str(verified_role.id),
@@ -2331,6 +2561,9 @@ async def verifypanel_cmd(
         await sent_msg.add_reaction(clean_emoji)
     except Exception:
         pass
+
+    if video is not None:
+        await interaction.followup.send("verify panel posted with your video.", ephemeral=True)
 
 
 @bot.tree.command(name="setwelcome", description="configure the welcome channel and message when new members join")
@@ -2392,7 +2625,7 @@ async def testwelcome_cmd(interaction: discord.Interaction):
     await interaction.followup.send(f"test welcome sent in {ch.mention}.", ephemeral=True)
 
 
-# ---------------- ROLE CREATOR ----------------
+# ---------------- ROLE CREATOR & SERVER DESIGNER ----------------
 def _parse_hex_color(raw: str | None) -> discord.Color:
     default_color = discord.Color.from_rgb(255, 182, 216)
     if not raw:
@@ -2461,8 +2694,311 @@ async def makerole_cmd(
     )
 
 
+def _italic_font(text: str) -> str:
+    table = str.maketrans(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆ＴＵＶＷＸＹＺ",
+    )
+    return text.translate(table)
+
+
+async def _get_or_create_role(
+    guild: discord.Guild,
+    name: str,
+    color: discord.Color,
+    hoist: bool = False,
+) -> tuple[discord.Role | None, str | None]:
+    existing = discord.utils.get(guild.roles, name=name)
+    if existing is not None:
+        return existing, None
+    try:
+        role = await guild.create_role(
+            name=name,
+            color=color,
+            hoist=hoist,
+            reason="snow.hub server design setup",
+        )
+        return role, None
+    except discord.Forbidden:
+        return None, "missing **Manage Roles** permission (or role hierarchy conflict)."
+    except Exception as exc:
+        return None, f"`{exc}`"
+
+
+async def _get_or_create_category(
+    guild: discord.Guild,
+    name: str,
+    overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] | None = None,
+) -> discord.CategoryChannel | None:
+    existing = discord.utils.get(guild.categories, name=name)
+    if existing is not None:
+        return existing
+    try:
+        return await guild.create_category(name=name, overwrites=overwrites, reason="snow.hub server design setup")
+    except Exception:
+        return None
+
+
+async def _get_or_create_text_channel(
+    guild: discord.Guild,
+    name: str,
+    category: discord.CategoryChannel | None = None,
+    topic: str | None = None,
+    overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] | None = None,
+) -> discord.TextChannel | None:
+    if category is not None:
+        for ch in category.text_channels:
+            if ch.name == name:
+                return ch
+    existing = discord.utils.get(guild.text_channels, name=name)
+    if existing is not None:
+        return existing
+    try:
+        return await guild.create_text_channel(
+            name=name,
+            category=category,
+            topic=topic,
+            overwrites=overwrites,
+            reason="snow.hub server design setup",
+        )
+    except Exception:
+        return None
+
+
+def _build_theme_layout(
+    theme: str,
+    welcome_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite],
+    member_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite],
+):
+    is_xmas = theme == 'christmas'
+    w_em = '🎅' if is_xmas else '♡'
+    info_em = '🎁' if is_xmas else '✦'
+    annc_em = '🤶' if is_xmas else '✿'
+    gen_em = '🦌' if is_xmas else '♡'
+    rules_em = '🍪' if is_xmas else '✧'
+    ga_em = '❄️' if is_xmas else '❀'
+    tr_em = '🌟' if is_xmas else '♡'
+    sug_em = '☃️' if is_xmas else '✿'
+    dh_em = '🎄' if is_xmas else '♡'
+    hc_em = '🔔' if is_xmas else '✧'
+    vouch_em = '🛷' if is_xmas else '♡'
+    proof_em = '🤶' if is_xmas else '🤍'
+    tkt_em = '🦌' if is_xmas else '🎀'
+
+    top_chans = [
+        (f'`♡ " `wlc{w_em}', 'welcome to the server'),
+    ]
+    cat_info_chans = [
+        (f'♡ " `info{info_em}', 'server info and overview'),
+        (f'. 8ε ` annc{annc_em}', 'announcements and updates'),
+        (f'general `+`{gen_em}', 'main chat'),
+        (f'. ın. {_italic_font("rules")} `+`{rules_em}', 'server rules'),
+        (f'give-away{ga_em}', 'giveaways and drops'),
+        (f'{_italic_font("trading")} ` {tr_em}', 'trading and deals'),
+        (f'♡ " `{_italic_font("suggest")}{sug_em}', 'suggestions'),
+        (f'{_italic_font("daily")} ` activity "', 'daily activity & events'),
+        ('media', 'clips, media, and screenshots'),
+        ('. 8ε ` hall " of " shade', 'hall of shade'),
+    ]
+    cat_games_chans = [
+        (f'{_italic_font("da")} `hood. . {dh_em}', 'da hood channels & info'),
+        (f'hc. {hc_em}', 'hood customs channels & info'),
+    ]
+    cat_purchase_chans = [
+        (f'{_italic_font("vouch")}{vouch_em}', 'vouches'),
+        (f'{_italic_font("proofs")}{proof_em}', 'payment and delivery proofs'),
+        (f'{_italic_font("tickets")}{tkt_em}', 'open a support ticket'),
+    ]
+    cat_panels_chans = [
+        (f'{_italic_font("main")}', 'main script panel'),
+        (f'-{_italic_font("skin")} ` changer', 'skin changer panel'),
+        ('hc', 'hood customs panel'),
+        (f'♡ `char', 'char panel'),
+    ]
+    cat_extra_chans = [
+        ('e. payments', 'payment methods'),
+        (f'{_italic_font("discounts")}.', 'discounts and promos'),
+        (f'{_italic_font("allies")}', 'server allies'),
+        (f'{_italic_font("executors")}', 'supported executors'),
+        (f'{_italic_font("tutorials")}', 'guides and tutorials'),
+        ('ui. suggestions', 'ui suggestions'),
+    ]
+    cat_showcase_chans = [
+        ('♡ ` main', 'main showcase'),
+        ('♡skin ` changer', 'skin changer showcase'),
+    ]
+
+    if is_xmas:
+        cat_info_name = '❄️ ₊˚ xmas & info ˚₊ 🎄'
+        cat_games_name = '🛷 ₊˚ xmas modes ˚₊ 🦌'
+        cat_purchase_name = 'purchase here 🎁'
+        cat_panels_name = 'THE PANELS ❄️'
+        cat_extra_name = 'winter hub ☃️'
+        cat_showcase_name = 'showcase 🎄'
+    else:
+        cat_info_name = '₊˚ information ˚₊'
+        cat_games_name = '₊˚ games ˚₊'
+        cat_purchase_name = 'purchase here'
+        cat_panels_name = 'THE PANELS'
+        cat_extra_name = '₊˚ extra ˚₊'
+        cat_showcase_name = '₊˚ showcase ˚₊'
+
+    return {
+        'top_channels': (top_chans, welcome_overwrites),
+        'categories': [
+            (cat_info_name, member_overwrites, cat_info_chans),
+            (cat_games_name, member_overwrites, cat_games_chans),
+            (cat_purchase_name, member_overwrites, cat_purchase_chans),
+            (cat_panels_name, member_overwrites, cat_panels_chans),
+            (cat_extra_name, member_overwrites, cat_extra_chans),
+            (cat_showcase_name, member_overwrites, cat_showcase_chans),
+        ],
+    }
+
+
+@bot.tree.command(name="designserver", description="create core roles, categories, and channels for your server layout")
+@app_commands.describe(
+    theme="visual style preset: pastel, christmas, dark, or minimal (default: christmas)",
+    wipe_existing="delete existing channels/categories first before building (default: false)",
+)
+@app_commands.choices(
+    theme=[
+        app_commands.Choice(name="christmas", value="christmas"),
+        app_commands.Choice(name="pastel", value="pastel"),
+        app_commands.Choice(name="dark", value="dark"),
+        app_commands.Choice(name="minimal", value="minimal"),
+    ]
+)
+async def designserver_cmd(
+    interaction: discord.Interaction,
+    theme: str = "christmas",
+    wipe_existing: bool = False,
+):
+    if not is_staff(interaction):
+        await interaction.response.send_message("you do not have permission to design the server.", ephemeral=True)
+        return
+    if interaction.guild is None:
+        await interaction.response.send_message("this command can only be used inside a server.", ephemeral=True)
+        return
+
+    guild = interaction.guild
+    await interaction.response.defer(ephemeral=True)
+
+    palette_map: Dict[str, Dict[str, discord.Color]] = {
+        "christmas": {
+            "owner": discord.Color.from_rgb(255, 77, 109),
+            "staff": discord.Color.from_rgb(92, 214, 136),
+            "verified": discord.Color.from_rgb(255, 215, 226),
+            "unverified": discord.Color.from_rgb(175, 185, 198),
+            "buyer": discord.Color.from_rgb(255, 194, 110),
+        },
+        "pastel": {
+            "owner": discord.Color.from_rgb(255, 150, 198),
+            "staff": discord.Color.from_rgb(214, 180, 255),
+            "verified": discord.Color.from_rgb(255, 196, 224),
+            "unverified": discord.Color.from_rgb(185, 185, 195),
+            "buyer": discord.Color.from_rgb(255, 214, 235),
+        },
+        "dark": {
+            "owner": discord.Color.from_rgb(245, 110, 165),
+            "staff": discord.Color.from_rgb(155, 125, 245),
+            "verified": discord.Color.from_rgb(140, 215, 255),
+            "unverified": discord.Color.from_rgb(110, 115, 125),
+            "buyer": discord.Color.from_rgb(255, 175, 205),
+        },
+        "minimal": {
+            "owner": discord.Color.from_rgb(235, 235, 240),
+            "staff": discord.Color.from_rgb(190, 195, 205),
+            "verified": discord.Color.from_rgb(210, 215, 225),
+            "unverified": discord.Color.from_rgb(130, 135, 145),
+            "buyer": discord.Color.from_rgb(225, 210, 220),
+        },
+    }
+    colors = palette_map.get(theme, palette_map["christmas"])
+
+    if wipe_existing:
+        for ch in list(guild.channels):
+            try:
+                await ch.delete(reason=f"Wiped via /designserver by {interaction.user}")
+            except Exception:
+                pass
+
+    is_xmas = theme == 'christmas'
+    role_specs = [
+        (f"{'🎅 ' if is_xmas else '♡ '}owner", colors['owner'], True),
+        (f"{'🎄 ' if is_xmas else '✿ '}staff", colors['staff'], True),
+        (f"{'❄️ ' if is_xmas else '🤍 '}verified", colors['verified'], False),
+        (f"{'🎁 ' if is_xmas else ''}buyer", colors['buyer'], True),
+        ('unverified', colors['unverified'], False),
+    ]
+
+    created_roles: Dict[str, discord.Role] = {}
+    role_err: str | None = None
+    for r_name, r_col, r_hoist in role_specs:
+        r_obj, err = await _get_or_create_role(guild, r_name, r_col, hoist=r_hoist)
+        if r_obj:
+            created_roles[r_name] = r_obj
+        elif err and not role_err:
+            role_err = err
+
+    verified_role = created_roles.get(f"{'❄️ ' if is_xmas else '🤍 '}verified")
+    unverified_role = created_roles.get('unverified')
+
+    welcome_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False, read_message_history=True)
+    }
+    if unverified_role:
+        welcome_overwrites[unverified_role] = discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=False,
+            read_message_history=True,
+        )
+
+    member_overwrites: Dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+    }
+    if unverified_role:
+        member_overwrites[unverified_role] = discord.PermissionOverwrite(view_channel=False)
+    if verified_role:
+        member_overwrites[verified_role] = discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+        )
+
+    built_layout = _build_theme_layout(theme, welcome_overwrites, member_overwrites)
+    created_channels: list[str] = []
+
+    top_chans, top_ow = built_layout['top_channels']
+    for ch_name, ch_topic in top_chans:
+        ch = await _get_or_create_text_channel(guild, ch_name, category=None, topic=ch_topic, overwrites=top_ow)
+        if ch:
+            created_channels.append(ch.mention)
+
+    for cat_name, cat_ow, ch_list in built_layout['categories']:
+        cat = await _get_or_create_category(guild, cat_name, overwrites=cat_ow)
+        for ch_name, ch_topic in ch_list:
+            ch = await _get_or_create_text_channel(guild, ch_name, category=cat, topic=ch_topic, overwrites=cat_ow)
+            if ch:
+                created_channels.append(ch.mention)
+
+    summary_lines = [
+        f"🎄 designed server with **{theme}** theme!",
+        f"**roles ready:** {', '.join(r.mention for r in created_roles.values()) or 'none'}",
+        f"**channels ready:** {', '.join(created_channels) or 'none'}",
+    ]
+    if role_err:
+        summary_lines.append(f"**note on roles:** {role_err}")
+
+    await interaction.followup.send("\n".join(summary_lines), ephemeral=True)
+
+
 # ---------------- RUN BOTH TOGETHER ----------------
 async def main():
+    if not PUBLIC_BASE_URL:
+        print("[snow.hub] WARNING: PUBLIC_BASE_URL is not set - loader snippets and the kick watcher can't reach /heartbeat.")
+    if not _log_channel_id() and not LOG_WEBHOOK_URL:
+        print("[snow.hub] WARNING: no log channel set - run /setlogchannel.")
     config = uvicorn.Config(app, host="0.0.0.0", port=PORT, log_level="info")
     server = uvicorn.Server(config)
     await asyncio.gather(
