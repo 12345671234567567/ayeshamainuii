@@ -1,4 +1,4 @@
--- snow.hub loader
+-- Ayesha Loader : -- /Ayesha Loader
 local USERNAME = "your_username"
 local KEY = "SNOW-YOUR-KEY-HERE"
 local HWID = (gethwid and tostring(gethwid())) or tostring(game:GetService("RbxAnalyticsService"):GetClientId())
