@@ -55,13 +55,16 @@ PAYLOAD_MOBILE_SKIN_CHANGER_FILE = Path("payload_mobile_skin_changer.lua")
 GREEN_PINK_GIF_URL = (
     "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExN2tldng3d3E3ZzljZnZnNzI1MXRmdWgzemhoMzAwbWRtdWg0d3NnMiZlcD12MV9naWZzX3JlbGF0ZWQmY3Q9Zw/LKPKf7kxekg3Wflogg/giphy.gif"
 )
-PANEL_CUTE_GIF_URL = GREEN_PINK_GIF_URL
-TICKET_PANEL_GIF_URL = GREEN_PINK_GIF_URL
-WELCOME_THUMB_GIF = GREEN_PINK_GIF_URL
-WELCOME_IMAGE_GIF = GREEN_PINK_GIF_URL
+# panel (main panel + category menus) uses the new gif
+PANEL_CUTE_GIF_URL = (
+    "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExaTNrZ3J5NmZsMWFlYTJtODEwM281cHBoaXhwdmF3Yzk2c3VobG9zcyZlcD12MV9naWZzX3NlYXJjaCZjdD1n/Lgkh9ovlZtAGivv2u3/giphy.gif"
+)
+# welcome / verify / ticket embeds are the wicked theme and have no gifs
 
 GREEN_PINK_COLOR = discord.Color.from_rgb(255, 110, 199)
 GREEN_ACCENT_COLOR = discord.Color.from_rgb(80, 235, 155)
+WICKED_COLOR = discord.Color.from_rgb(150, 12, 45)        # blood crimson
+WICKED_ACCENT_COLOR = discord.Color.from_rgb(70, 10, 95)  # deep violet
 PURPLE_COLOR = GREEN_PINK_COLOR
 SWAN_COLOR = GREEN_PINK_COLOR
 
@@ -1912,21 +1915,20 @@ async def setpanelaccess_cmd(
     )
 
 
-# ---------------- TICKET SYSTEM ----------------
+# ---------------- TICKET SYSTEM (wicked theme) ----------------
 def _build_ticket_panel_embed(panel_title: str = "snow.hub // support tickets") -> discord.Embed:
     emb = discord.Embed(
-        title=f"₊˚ʚ 💚 {_cute_font(panel_title)} 🩷 ɞ˚₊",
+        title=f"⛧ {_cute_font(panel_title)} ⛧",
         description=(
-            f"🩷 *{_cute_font('need help or want to talk directly?')}* 💚 ‧₊˚ ⋅\n"
-            "╭─────────── ⋆ 💚 ⋆ ───────────╮\n"
-            "│ 🩷 click **create ticket** below to open a private chat \n"
-            "│ 💚 staff / owner will join your ticket right away \n"
-            "╰─────────── ⋆ 🩷 ⋆ ───────────╯"
+            f"🥀 *{_cute_font('need help? summon us.')}* 🦇 ‧₊˚ ⋅\n"
+            "╭─────────── ⋆ ⛧ ⋆ ───────────╮\n"
+            "│ 🕯️ click **create ticket** to open a private chamber \n"
+            "│ 🗡️ staff / owner will join you shortly \n"
+            "╰─────────── ⋆ ⛧ ⋆ ───────────╯"
         ),
-        color=GREEN_PINK_COLOR,
+        color=WICKED_COLOR,
     )
-    emb.set_image(url=TICKET_PANEL_GIF_URL)
-    emb.set_footer(text=f"💚 {_cute_font('snow.hub')} ~ private ticket support 🩷")
+    emb.set_footer(text=f"🦇 {_cute_font('snow.hub')} ~ private ticket support 🥀")
     return emb
 
 
@@ -1934,7 +1936,7 @@ class TicketControlView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="💚 claim ticket", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_claim_btn")
+    @discord.ui.button(label="🗡️ claim ticket", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_claim_btn")
     async def claim_ticket_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not is_staff(interaction):
             await interaction.response.send_message("only staff or owner can claim tickets.", ephemeral=True)
@@ -1946,9 +1948,9 @@ class TicketControlView(discord.ui.View):
             t_info["claimed_by"] = str(interaction.user.id)
             tickets_db[str(ch.id)] = t_info
             save_db(db)
-        await interaction.response.send_message(f"💚 {interaction.user.mention} claimed this ticket.")
+        await interaction.response.send_message(f"🗡️ {interaction.user.mention} claimed this ticket.")
 
-    @discord.ui.button(label="🩷 close ticket", style=discord.ButtonStyle.danger, custom_id="snow_ticket_close_btn")
+    @discord.ui.button(label="🥀 close ticket", style=discord.ButtonStyle.danger, custom_id="snow_ticket_close_btn")
     async def close_ticket_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         ch = interaction.channel
         if not isinstance(ch, discord.TextChannel):
@@ -2037,22 +2039,21 @@ class CreateTicketModal(discord.ui.Modal, title="create a ticket"):
         ping_text = " ".join(x for x in [opener.mention, owner_mentions, role_mentions] if x).strip()
 
         ticket_emb = discord.Embed(
-            title=f"₊˚ʚ 💚 {_cute_font(f'ticket #{ticket_num:03d}')} 🩷 ɞ˚₊",
+            title=f"⛧ {_cute_font(f'ticket #{ticket_num:03d}')} ⛧",
             description=f"**opened by:** {opener.mention} (`{opener.id}`)\n**topic:** {subject}\n\n**message:**\n{details}",
-            color=GREEN_ACCENT_COLOR,
+            color=WICKED_ACCENT_COLOR,
         )
-        ticket_emb.set_thumbnail(url=TICKET_PANEL_GIF_URL)
-        ticket_emb.set_footer(text=f"💚 {_cute_font('snow.hub')} ~ reply in this channel to chat directly 🩷")
+        ticket_emb.set_footer(text=f"🦇 {_cute_font('snow.hub')} ~ reply in this channel to chat directly 🥀")
 
         await ticket_ch.send(content=ping_text or opener.mention, embed=ticket_emb, view=TicketControlView())
-        await interaction.followup.send(f"💚 your ticket is open in {ticket_ch.mention}!", ephemeral=True)
+        await interaction.followup.send(f"🕯️ your chamber is open in {ticket_ch.mention}!", ephemeral=True)
 
 
 class TicketPanelView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="💚 create ticket 🩷", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_create_btn")
+    @discord.ui.button(label="🕯️ create ticket 🦇", style=discord.ButtonStyle.secondary, custom_id="snow_ticket_create_btn")
     async def create_ticket_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(CreateTicketModal())
 
@@ -2073,7 +2074,7 @@ async def ticket_cmd(interaction: discord.Interaction, title: str | None = None,
     save_db(db)
 
 
-# ---------------- WELCOME & VERIFY SYSTEM ----------------
+# ---------------- WELCOME & VERIFY SYSTEM (wicked theme) ----------------
 def build_welcome_embed(member: discord.Member, w_cfg: dict) -> discord.Embed:
     guild = member.guild
     raw_msg = str(w_cfg.get("message") or "").strip()
@@ -2086,17 +2087,20 @@ def build_welcome_embed(member: discord.Member, w_cfg: dict) -> discord.Embed:
         )
     else:
         links = []
-        for word, icon in (("rules", "💚"), ("announce", "🩷"), ("price", "💚")):
+        for word, icon in (("rules", "🗡️"), ("announce", "🕯️"), ("price", "🦇")):
             found = discord.utils.find(lambda c: word in c.name.lower(), guild.text_channels)
             if found:
                 links.append(f"{icon} {found.mention}")
-        desc = f"{member.mention}\nmake sure to read / check out .ᐟ.ᐟ\n\n"
+        desc = (
+            "‧₊˚ 🕯️ ˚₊‧ ⛧ ‧₊˚ 🕯️ ˚₊‧\n"
+            f"{member.mention}, you've wandered somewhere wicked...\n\n"
+            "read these before the shadows get you ⛧\n\n"
+        )
         if links:
             desc += "\n".join(links) + "\n\n"
-        desc += "💚 welcome to the green & pink side 🩷"
-    emb = discord.Embed(title=f"Welcome to {guild.name} 💚🩷", description=desc, color=GREEN_PINK_COLOR)
-    emb.set_thumbnail(url=WELCOME_THUMB_GIF)
-    emb.set_image(url=WELCOME_IMAGE_GIF)
+        desc += "🖤 welcome to the dark side 🥀"
+    emb = discord.Embed(title=f"⛧ Welcome to {guild.name} 🖤", description=desc, color=WICKED_COLOR)
+    emb.set_footer(text="🦇 something wicked this way comes")
     return emb
 
 
@@ -2156,7 +2160,7 @@ async def _grant_verified_role(guild: discord.Guild, member: discord.Member, v_c
     already_has_verified = verified_role in member.roles
     has_unverified = bool(unverified_role and unverified_role in member.roles)
     if already_has_verified and not has_unverified:
-        return True, f"💚 you are already verified ({verified_role.mention})!"
+        return True, f"🖤 you are already verified ({verified_role.mention})!"
 
     try:
         if not already_has_verified:
@@ -2168,7 +2172,7 @@ async def _grant_verified_role(guild: discord.Guild, member: discord.Member, v_c
     except Exception as exc:
         return False, f"could not verify you: `{exc}`"
 
-    return True, f"🩷 verified! you received {verified_role.mention}."
+    return True, f"🦇 welcome to the dark side. you received {verified_role.mention}."
 
 
 async def _handle_verify_reaction(payload: discord.RawReactionActionEvent) -> None:
@@ -2182,7 +2186,7 @@ async def _handle_verify_reaction(payload: discord.RawReactionActionEvent) -> No
     target_msg_id = str(v_cfg.get("message_id") or "")
     if not target_msg_id or str(payload.message_id) != target_msg_id:
         return
-    expected_emoji = str(v_cfg.get("emoji") or "💚").strip()
+    expected_emoji = str(v_cfg.get("emoji") or "🖤").strip()
     reacted_emoji = str(payload.emoji)
     if expected_emoji and reacted_emoji != expected_emoji and str(getattr(payload.emoji, "name", "")) != expected_emoji:
         return
@@ -2201,23 +2205,26 @@ async def _handle_verify_reaction(payload: discord.RawReactionActionEvent) -> No
 
 def _build_verify_panel_embed(
     panel_title: str = "snow.hub // verification",
-    emoji: str = "💚",
+    emoji: str = "🖤",
     video_label: str = "",
 ) -> discord.Embed:
-    video_line = f"│ 🎬 watch the attached video above, then react with {emoji} or click **verify** \n" if video_label else f"│ 🩷 react with {emoji} or click **verify** below to get your member role \n"
-    emb = discord.Embed(
-        title=f"₊˚ʚ 💚 {_cute_font(panel_title)} 🩷 ɞ˚₊",
-        description=(
-            f"🩷 *{_cute_font('verify to access the server')}* 💚 ‧₊˚ ⋅\n"
-            "╭─────────── ⋆ 💚 ⋆ ───────────╮\n"
-            f"{video_line}"
-            "│ 💚 instant access to channels & community \n"
-            "╰─────────── ⋆ 🩷 ⋆ ───────────╯"
-        ),
-        color=GREEN_ACCENT_COLOR,
+    video_line = (
+        f"│ 🎬 watch the attached video above, then react with {emoji} or click **verify** \n"
+        if video_label
+        else f"│ 🕯️ react with {emoji} or click **verify** below to enter \n"
     )
-    emb.set_image(url=GREEN_PINK_GIF_URL)
-    emb.set_footer(text=f"💚 {_cute_font('snow.hub')} ~ react with {emoji} to verify 🩷")
+    emb = discord.Embed(
+        title=f"⛧ {_cute_font(panel_title)} ⛧",
+        description=(
+            f"🥀 *{_cute_font('prove yourself, wanderer')}* 🦇 ‧₊˚ ⋅\n"
+            "╭─────────── ⋆ ⛧ ⋆ ───────────╮\n"
+            f"{video_line}"
+            "│ 🗡️ step into the dark & unlock the channels \n"
+            "╰─────────── ⋆ ⛧ ⋆ ───────────╯"
+        ),
+        color=WICKED_ACCENT_COLOR,
+    )
+    emb.set_footer(text=f"🦇 {_cute_font('snow.hub')} ~ react with {emoji} to enter 🥀")
     return emb
 
 
@@ -2225,7 +2232,7 @@ class VerifyPanelView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="💚 verify 🩷", style=discord.ButtonStyle.secondary, custom_id="snow_verify_btn")
+    @discord.ui.button(label="🖤 verify 🦇", style=discord.ButtonStyle.secondary, custom_id="snow_verify_btn")
     async def verify_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         guild = interaction.guild
         member = interaction.user
@@ -2247,7 +2254,7 @@ class VerifyPanelView(discord.ui.View):
     unverified_role="optional role to assign on join and remove when verified",
     title="optional custom title for the verification embed",
     video_url="optional video URL if you don't attach a file",
-    emoji="emoji members can react with to get verified (default: 💚)",
+    emoji="emoji members can react with to get verified (default: 🖤)",
 )
 async def verifypanel_cmd(
     interaction: discord.Interaction,
@@ -2256,7 +2263,7 @@ async def verifypanel_cmd(
     unverified_role: discord.Role | None = None,
     title: str | None = None,
     video_url: str | None = None,
-    emoji: str | None = "💚",
+    emoji: str | None = "🖤",
 ):
     if not is_staff(interaction):
         await interaction.response.send_message("you do not have permission to post a verification panel.", ephemeral=True)
@@ -2272,7 +2279,7 @@ async def verifypanel_cmd(
 
     panel_title = (title or "snow.hub // verification").strip()
     clean_video_url = (video_url or "").strip()
-    clean_emoji = (emoji or "💚").strip() or "💚"
+    clean_emoji = (emoji or "🖤").strip() or "🖤"
     verify_content = clean_video_url or None
     verify_embed = _build_verify_panel_embed(
         panel_title,
@@ -2309,7 +2316,7 @@ async def verifypanel_cmd(
         pass
 
     if video is not None:
-        await interaction.followup.send("green & pink verify panel posted with your video.", ephemeral=True)
+        await interaction.followup.send("wicked verify panel posted with your video.", ephemeral=True)
 
 
 @bot.tree.command(name="setwelcome", description="configure the welcome channel and message when new members join")
@@ -2334,7 +2341,7 @@ async def setwelcome_cmd(
     }
     save_db(db)
     await interaction.response.send_message(
-        f"💚🩷 welcome messages will now be sent in {channel.mention}. preview:",
+        f"🖤🦇 welcome messages will now be sent in {channel.mention}. preview:",
         embed=build_welcome_embed(interaction.user, db["welcome"][gid]),
         ephemeral=True,
     )
