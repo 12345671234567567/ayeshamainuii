@@ -996,7 +996,7 @@ async def genkey_cmd(interaction: discord.Interaction, user: discord.User):
         await interaction.response.send_message("You don't have permission to use this.", ephemeral=True)
         return
 
-    new_key = "SNOW-" + secrets.token_hex(8).upper()
+    new_key = "AYESHA-" + secrets.token_hex(8).upper()
     db["keys"][new_key] = {
         "discord_id": str(user.id),
         "discord_tag": str(user),
@@ -1018,7 +1018,7 @@ async def whitelist_cmd(interaction: discord.Interaction, user: discord.User, ro
         await interaction.response.send_message("You don't have permission to use this.", ephemeral=True)
         return
 
-    new_key = "SNOW-" + secrets.token_hex(8).upper()
+    new_key = "AYESHA-" + secrets.token_hex(8).upper()
     db["keys"][new_key] = {
         "discord_id": str(user.id),
         "discord_tag": str(user),
@@ -1463,7 +1463,7 @@ def build_category_menu_embed(variant: str = "main") -> discord.Embed:
         color=PINK_SOFT_COLOR,
     )
     embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
-    embed.add_field(name=f"🩷 ₊˚ {_cute_font('register')} ˚₊", value="╰─ pick a username and password to create your account and get your `SNOW-...` key.", inline=False)
+    embed.add_field(name=f"🩷 ₊˚ {_cute_font('register')} ˚₊", value="╰─ pick a username and password to create your account and get your `AYESHA-...` key.", inline=False)
     embed.add_field(name=f"🎀 ₊˚ {_cute_font('get key')} ˚₊", value="╰─ verify your username and password to view your key.", inline=False)
     embed.add_field(name=f"🌸 ₊˚ {_cute_font('get script')} ˚₊", value=f"╰─ verify your login & key to get your **{label}** loader script.", inline=False)
     embed.add_field(name=f"💗 ₊˚ {_cute_font('reset hwid')} ˚₊", value="╰─ reset your bound hwid so you can use your key on a new device.", inline=False)
@@ -1486,7 +1486,7 @@ def _issue_key_for_user(discord_user: discord.abc.User, username: str) -> str:
             entry["username"] = username
             save_db(db)
             return k
-    new_key = "SNOW-" + secrets.token_hex(8).upper()
+    new_key = "AYESHA-" + secrets.token_hex(8).upper()
     db["keys"][new_key] = {
         "discord_id": uid,
         "discord_tag": str(discord_user),
@@ -1573,7 +1573,7 @@ class GetKeyAuthModal(discord.ui.Modal, title="get key // verify login"):
 class GetScriptAuthModal(discord.ui.Modal):
     username_input = discord.ui.TextInput(label="username", placeholder="enter your username", required=True, max_length=40)
     password_input = discord.ui.TextInput(label="password", placeholder="enter your password", required=True, max_length=80)
-    key_input = discord.ui.TextInput(label="key", placeholder="enter your SNOW-... key", required=True, max_length=64)
+    key_input = discord.ui.TextInput(label="key", placeholder="enter your AYESHA-... key", required=True, max_length=64)
 
     def __init__(self, variant: str = "main"):
         self.variant = _normalize_variant(variant)
