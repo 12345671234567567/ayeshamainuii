@@ -1453,7 +1453,7 @@ def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     label = label_map[v]
 
     embed = discord.Embed(
-        title=f"₊˚ʚ 🩷 {_cute_font('snow.hub')} // {_cute_font(label)} 🎀 ɞ˚₊",
+        title=f"₊˚ʚ 🩷 {_cute_font('ayesha')} // {_cute_font(label)} 🎀 ɞ˚₊",
         description=(
             f"🌸 *{_cute_font(label + ' menu')}* 🩷 ‧₊˚ ⋅\n"
             "╭─────────── ⋆ 🩷 ⋆ ───────────╮\n"
@@ -1467,7 +1467,7 @@ def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     embed.add_field(name=f"🎀 ₊˚ {_cute_font('get key')} ˚₊", value="╰─ verify your username and password to view your key.", inline=False)
     embed.add_field(name=f"🌸 ₊˚ {_cute_font('get script')} ˚₊", value=f"╰─ verify your login & key to get your **{label}** loader script.", inline=False)
     embed.add_field(name=f"💗 ₊˚ {_cute_font('reset hwid')} ˚₊", value="╰─ reset your bound hwid so you can use your key on a new device.", inline=False)
-    embed.set_footer(text=f"🩷 {_cute_font('snow.hub')} ~ {label} 🎀")
+    embed.set_footer(text=f"🩷 {_cute_font('ayesha')} ~ {label} 🎀")
     return embed
 
 
@@ -1825,7 +1825,7 @@ def _resolve_role_ids(raw: str | None, guild: discord.Guild | None) -> set[str]:
     return parsed
 
 
-@bot.tree.command(name="panel", description="post the snow.hub green & pink panel and configure access roles/owners")
+@bot.tree.command(name="panel", description="post the ayesha pink panel and configure access roles/owners")
 @app_commands.describe(
     main_script_access="role id(s), mention(s), or role name(s) for main script",
     mobile_access="role id(s), mention(s), or role name(s) for mobile main script",
@@ -1924,7 +1924,7 @@ async def setpanelaccess_cmd(
 
 
 # ---------------- TICKET SYSTEM (pink theme) ----------------
-def _build_ticket_panel_embed(panel_title: str = "snow.hub // support tickets") -> discord.Embed:
+def _build_ticket_panel_embed(panel_title: str = "ayesha // support tickets") -> discord.Embed:
     emb = discord.Embed(
         title=f"₊˚ʚ 🩷 {_cute_font(panel_title)} 🎀 ɞ˚₊",
         description=(
@@ -1937,7 +1937,7 @@ def _build_ticket_panel_embed(panel_title: str = "snow.hub // support tickets") 
         color=PINK_COLOR,
     )
     emb.set_image(url=TICKET_GIF_URL)
-    emb.set_footer(text=f"🩷 {_cute_font('snow.hub')} ~ private ticket support 🎀")
+    emb.set_footer(text=f"🩷 {_cute_font('ayesha')} ~ private ticket support 🎀")
     return emb
 
 
@@ -2053,7 +2053,7 @@ class CreateTicketModal(discord.ui.Modal, title="create a ticket"):
             color=PINK_SOFT_COLOR,
         )
         ticket_emb.set_thumbnail(url=TICKET_GIF_URL)
-        ticket_emb.set_footer(text=f"🩷 {_cute_font('snow.hub')} ~ reply in this channel to chat directly 🎀")
+        ticket_emb.set_footer(text=f"🩷 {_cute_font('ayesha')} ~ reply in this channel to chat directly 🎀")
 
         await ticket_ch.send(content=ping_text or opener.mention, embed=ticket_emb, view=TicketControlView())
         await interaction.followup.send(f"🩷 your ticket is open in {ticket_ch.mention}!", ephemeral=True)
@@ -2073,7 +2073,7 @@ async def ticket_cmd(interaction: discord.Interaction, title: str | None = None,
     if not is_staff(interaction):
         await interaction.response.send_message("you do not have permission to post a ticket panel.", ephemeral=True)
         return
-    panel_title = (title or "snow.hub // support tickets").strip()
+    panel_title = (title or "ayesha // support tickets").strip()
     await interaction.response.send_message(embed=_build_ticket_panel_embed(panel_title), view=TicketPanelView())
     sent_msg = await interaction.original_response()
     db.setdefault("ticket_panels", {})[str(sent_msg.id)] = {
@@ -2210,7 +2210,7 @@ async def _handle_verify_reaction(payload: discord.RawReactionActionEvent) -> No
 
 
 def _build_verify_panel_embed(
-    panel_title: str = "snow.hub // verification",
+    panel_title: str = "ayesha // verification",
     emoji: str = "🩷",
     video_label: str = "",
 ) -> discord.Embed:
@@ -2231,7 +2231,7 @@ def _build_verify_panel_embed(
         color=PINK_COLOR,
     )
     emb.set_image(url=VERIFY_GIF_URL)
-    emb.set_footer(text=f"🩷 {_cute_font('snow.hub')} ~ react with {emoji} to verify 🎀")
+    emb.set_footer(text=f"🩷 {_cute_font('ayesha')} ~ react with {emoji} to verify 🎀")
     return emb
 
 
@@ -2284,7 +2284,7 @@ async def verifypanel_cmd(
             await interaction.response.send_message(video_err, ephemeral=True)
             return
 
-    panel_title = (title or "snow.hub // verification").strip()
+    panel_title = (title or "ayesha // verification").strip()
     clean_video_url = (video_url or "").strip()
     clean_emoji = (emoji or "🩷").strip() or "🩷"
     verify_content = clean_video_url or None
