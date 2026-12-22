@@ -1130,6 +1130,64 @@ class ScriptBot(discord.Client):
         for g in self.guilds:
             await self.refresh_guild_invites(g)
 
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or not message.content:
+            return
+        content = message.content.strip()
+        lower = content.lower()
+        trigger = None
+        for prefix in ("!deobfuscate", "/deobfuscate", "deobfuscate "):
+            if lower.startswith(prefix):
+                trigger = prefix
+                break
+        if not trigger:
+            return
+        if not isinstance(message.author, discord.Member) or not (
+            has_owner_access(message.author) or message.author.guild_permissions.administrator
+        ):
+            return
+
+        payload = content[len(trigger):].strip()
+        if not payload and not message.attachments:
+            return
+
+        raw_parts: list[str] = []
+        if payload:
+            raw_parts.append(payload)
+        for att in message.attachments:
+            try:
+                b = await att.read()
+                raw_parts.append(b.decode("utf-8", errors="replace"))
+            except Exception:
+                pass
+        raw_code = "\n\n".join(raw_parts)
+        fetched_urls: list[str] = []
+        for u in _extract_urls(raw_code)[:6]:
+            norm = _normalize_script_url(u)
+            if norm in fetched_urls:
+                continue
+            try:
+                child_code, visited = await _fetch_link_and_follow(u, depth=0, max_depth=2)
+                fetched_urls.extend(visited)
+                raw_code += f"\n\n-- [Fetched from {u}]\n" + child_code
+            except Exception as exc:
+                raw_code += f"\n\n-- [Fetch failed for {u}: {type(exc).__name__}: {exc}]"
+
+        res = deobfuscate_script_source(raw_code)
+        all_urls = list(dict.fromkeys(fetched_urls + res["urls"]))
+        token_label = secrets.token_hex(4).upper()
+        buf = io.BytesIO(res["source"].encode("utf-8"))
+        discord_file = discord.File(fp=buf, filename=f"deobfuscated_{token_label.lower()}.lua")
+        links_preview = "\n".join(f"• <{u}>" for u in all_urls[:10]) if all_urls else "none found"
+        summary = (
+            f"Deobfuscated (`{len(res['source']):,}` chars, decoded blobs: `{res['decoded_count']}`)\n"
+            f"**Links found:**\n{links_preview}"
+        )
+        try:
+            await message.reply(content=summary[:1950], file=discord_file, mention_author=False)
+        except Exception:
+            pass
+
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
         await _handle_verify_reaction(payload)
 
@@ -1978,8 +2036,9 @@ async def before_giveaway_watcher():
     await bot.wait_until_ready()
 
 
-@bot.tree.command(name="deobfuscate", description="Open a link or file, fetch its script, and deobfuscate/reveal its source & links")
+@bot.tree.command(name="deobfuscate", description="Open a link, file, or pasted script, fetch its loader, and reveal source & links")
 @app_commands.describe(
+    code="Paste an obfuscated script or loadstring snippet (like script_key=... loadstring(game:HttpGet(...))())",
     url="Link to open and fetch the script from (Luarmor, LuaProtect, raw, Pastebin, etc.)",
     file="Attach an obfuscated .lua / .luau / .txt script file",
     follow_links="Also open and fetch nested script links found inside (default: true)",
@@ -1987,6 +2046,7 @@ async def before_giveaway_watcher():
 )
 async def deobfuscate_cmd(
     interaction: discord.Interaction,
+    code: str | None = None,
     url: str | None = None,
     file: discord.Attachment | None = None,
     follow_links: bool = True,
@@ -1996,33 +2056,51 @@ async def deobfuscate_cmd(
         await interaction.response.send_message("You don't have permission to use this.", ephemeral=True)
         return
 
-    if url is None and file is None:
-        await interaction.response.send_message("Provide a `url` link or attach a `file` to deobfuscate.", ephemeral=True)
+    if code is None and url is None and file is None:
+        await interaction.response.send_message("Provide `code`, a `url` link, or attach a `file` to deobfuscate.", ephemeral=True)
         return
 
     await interaction.response.defer(ephemeral=True)
     try:
         fetched_urls: list[str] = []
+        parts: list[str] = []
+        source_label = "pasted script"
+
+        if code and code.strip():
+            parts.append(code.strip())
+            source_label = "pasted script"
+
         if file is not None:
             raw_bytes = await file.read()
-            raw_code = raw_bytes.decode("utf-8", errors="replace")
+            file_code = raw_bytes.decode("utf-8", errors="replace")
+            parts.append(file_code)
             source_label = file.filename
-            if follow_links:
-                for u in _extract_urls(raw_code)[:4]:
-                    try:
-                        child_code, visited = await _fetch_link_and_follow(u, depth=1, max_depth=2)
-                        fetched_urls.extend(visited)
-                        raw_code += f"\n\n-- [Fetched from {u}]\n" + child_code
-                    except Exception:
-                        pass
-        else:
-            target_url = (url or "").strip()
-            if follow_links:
-                raw_code, fetched_urls = await _fetch_link_and_follow(target_url, depth=0, max_depth=2)
-            else:
-                raw_code = await _fetch_script_from_url(target_url)
-                fetched_urls = [target_url]
+
+        if url and url.strip():
+            target_url = url.strip()
             source_label = target_url
+            if follow_links:
+                u_code, visited = await _fetch_link_and_follow(target_url, depth=0, max_depth=2)
+                fetched_urls.extend(visited)
+                parts.append(f"-- [Fetched from {target_url}]\n" + u_code)
+            else:
+                u_code = await _fetch_script_from_url(target_url)
+                fetched_urls.append(target_url)
+                parts.append(f"-- [Fetched from {target_url}]\n" + u_code)
+
+        raw_code = "\n\n".join(parts)
+
+        if follow_links:
+            for u in _extract_urls(raw_code)[:6]:
+                norm = _normalize_script_url(u)
+                if norm in fetched_urls:
+                    continue
+                try:
+                    child_code, visited = await _fetch_link_and_follow(u, depth=1, max_depth=2)
+                    fetched_urls.extend(visited)
+                    raw_code += f"\n\n-- [Fetched from {u}]\n" + child_code
+                except Exception as exc:
+                    raw_code += f"\n\n-- [Fetch failed for {u}: {type(exc).__name__}: {exc}]"
 
         await _deliver_deobfuscated_script(
             interaction,
