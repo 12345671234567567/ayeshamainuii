@@ -1373,6 +1373,215 @@ async def testlog_cmd(interaction: discord.Interaction):
 
 
 # ---------------- OBFUSCATE COMMAND ----------------
+_URL_PATTERN = re.compile(r"https?://[^\s"'<>()\\]+", re.IGNORECASE)
+_HEX_BYTE_SEQ_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2}){4,}")
+_ESC_BYTE_SEQ_RE = re.compile(r"(?:\\[0-9]{1,3}){4,}")
+_LUA_HEX_TABLE_RE = re.compile(r"0x[0-9a-fA-F]{2}(?:\s*,\s*0x[0-9a-fA-F]{2}){8,}")
+_B64_CANDIDATE_RE = re.compile(r"[A-Za-z0-9+/]{32,}={0,2}")
+
+
+def _extract_urls(text: str) -> list[str]:
+    found = _URL_PATTERN.findall(text or "")
+    out: list[str] = []
+    seen: set[str] = set()
+    for u in found:
+        cleaned = u.rstrip(".,;]`")
+        if cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
+def _normalize_script_url(url: str) -> str:
+    cleaned = url.strip()
+    if "pastebin.com/" in cleaned and "/raw/" not in cleaned:
+        paste_id = cleaned.rstrip("/").split("/")[-1]
+        if paste_id and paste_id != "raw":
+            cleaned = f"https://pastebin.com/raw/{paste_id}"
+    elif "github.com/" in cleaned and "/blob/" in cleaned:
+        cleaned = cleaned.replace("https://github.com/", "https://raw.githubusercontent.com/").replace("/blob/", "/")
+    elif "rentry.co/" in cleaned and not cleaned.endswith("/raw"):
+        cleaned = cleaned.rstrip("/") + "/raw"
+    return cleaned
+
+
+def _decode_escape_sequences(text: str) -> str:
+    out = text
+
+    def _hex_repl(m: re.Match) -> str:
+        raw = m.group(0)
+        bs = bytes(int(h, 16) for h in re.findall(r"\\x([0-9a-fA-F]{2})", raw))
+        try:
+            return bs.decode("utf-8", errors="replace")
+        except Exception:
+            return raw
+
+    def _dec_repl(m: re.Match) -> str:
+        raw = m.group(0)
+        vals = [int(n) for n in re.findall(r"\\([0-9]{1,3})", raw)]
+        if all(0 <= v <= 255 for v in vals):
+            return bytes(vals).decode("utf-8", errors="replace")
+        return raw
+
+    out = _HEX_BYTE_SEQ_RE.sub(_hex_repl, out)
+    out = _ESC_BYTE_SEQ_RE.sub(_dec_repl, out)
+    return out
+
+
+def _try_decode_xor_table(src_text: str) -> list[str]:
+    hits: list[str] = []
+    for m in _LUA_HEX_TABLE_RE.finditer(src_text):
+        raw_bytes = [int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", m.group(0))]
+        if not raw_bytes:
+            continue
+        # Try single-byte XOR keys (0..255)
+        best_text = ""
+        best_score = 0.0
+        for k in range(256):
+            dec = bytes(b ^ k for b in raw_bytes)
+            printable = sum(1 for ch in dec if 32 <= ch <= 126 or ch in (9, 10, 13))
+            score = printable / len(dec)
+            if score > best_score and score > 0.85:
+                best_score = score
+                best_text = dec.decode("utf-8", errors="replace")
+        if best_text:
+            hits.append(best_text)
+    return hits
+
+
+def _try_decode_base64_blobs(src_text: str) -> list[str]:
+    hits: list[str] = []
+    for m in _B64_CANDIDATE_RE.finditer(src_text):
+        blob = m.group(0)
+        pad = (-len(blob)) % 4
+        try:
+            raw = base64.b64decode(blob + ("=" * pad), validate=False)
+        except Exception:
+            continue
+        if len(raw) < 12:
+            continue
+        printable = sum(1 for ch in raw if 32 <= ch <= 126 or ch in (9, 10, 13))
+        if printable / len(raw) >= 0.85:
+            txt = raw.decode("utf-8", errors="replace")
+            if any(tok in txt for tok in ("local ", "function ", "game:", "http", "loadstring", "return ", "=")):
+                hits.append(txt)
+    return hits
+
+
+def deobfuscate_script_source(raw_text: str, max_passes: int = 6) -> dict[str, Any]:
+    current = raw_text or ""
+    discovered_urls: list[str] = _extract_urls(current)
+    layers: list[str] = []
+    decoded_blobs: list[str] = []
+
+    for step in range(max_passes):
+        changed = False
+
+        # 1. Decode \x.. and \ddd escapes
+        unescaped = _decode_escape_sequences(current)
+        if unescaped != current:
+            layers.append(f"pass {step+1}: byte/hex escapes")
+            current = unescaped
+            changed = True
+
+        # 2. Check hex byte tables (with XOR brute-force)
+        xor_hits = _try_decode_xor_table(current)
+        if xor_hits:
+            layers.append(f"pass {step+1}: xor hex table ({len(xor_hits)} block(s))")
+            decoded_blobs.extend(xor_hits)
+
+        # 3. Check base64 blobs
+        b64_hits = _try_decode_base64_blobs(current)
+        if b64_hits:
+            layers.append(f"pass {step+1}: base64 blob ({len(b64_hits)} block(s))")
+            decoded_blobs.extend(b64_hits)
+
+        # 4. Collect any newly revealed URLs
+        for u in _extract_urls(current):
+            if u not in discovered_urls:
+                discovered_urls.append(u)
+        for blob in decoded_blobs:
+            for u in _extract_urls(blob):
+                if u not in discovered_urls:
+                    discovered_urls.append(u)
+
+        if not changed:
+            break
+
+    # Build best readable source view
+    sections: list[str] = []
+    if discovered_urls:
+        sections.append("-- Extracted Links:
+" + "\n".join(f"--   {u}" for u in discovered_urls))
+    sections.append("-- Primary / Unwrapped Source:
+" + current)
+    for idx, blob in enumerate(decoded_blobs[:5], 1):
+        sections.append(f"-- Decoded Payload #{idx}:
+" + blob)
+
+    combined = "\n\n".join(sections)
+    return {
+        "source": combined,
+        "urls": discovered_urls,
+        "layers": layers,
+        "decoded_count": len(decoded_blobs),
+    }
+
+
+async def _fetch_link_and_follow(url: str, depth: int = 0, max_depth: int = 2) -> tuple[str, list[str]]:
+    visited: list[str] = []
+    norm = _normalize_script_url(url)
+    visited.append(norm)
+    code = await _fetch_script_from_url(norm)
+    urls = _extract_urls(code)
+
+    if depth < max_depth:
+        for child_url in urls[:4]:
+            child_norm = _normalize_script_url(child_url)
+            if child_norm in visited:
+                continue
+            if any(k in child_norm.lower() for k in ("raw", "pastebin", "github", "luarmor", "lua", "loader", "script", "rentry")):
+                try:
+                    child_code = await _fetch_script_from_url(child_norm)
+                    visited.append(child_norm)
+                    code += f"\n\n-- [Fetched from {child_norm}]\n" + child_code
+                except Exception:
+                    pass
+    return code, visited
+
+
+async def _deliver_deobfuscated_script(
+    interaction: discord.Interaction,
+    raw_code: str,
+    source_label: str,
+    fetched_urls: list[str] | None = None,
+    filename: str | None = None,
+) -> None:
+    if not raw_code.strip():
+        await interaction.followup.send("The script source is empty.", ephemeral=True)
+        return
+
+    res = deobfuscate_script_source(raw_code)
+    all_urls = list(dict.fromkeys((fetched_urls or []) + res["urls"]))
+    token_label = secrets.token_hex(4).upper()
+    safe_name = (filename or f"deobfuscated_{token_label.lower()}.lua").strip()
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", safe_name)
+    if not safe_name.endswith((".lua", ".luau", ".txt")):
+        safe_name += ".lua"
+
+    buf = io.BytesIO(res["source"].encode("utf-8"))
+    discord_file = discord.File(fp=buf, filename=safe_name)
+
+    layers_str = ", ".join(res["layers"]) if res["layers"] else "none (already readable / VM-protected)"
+    links_preview = "\n".join(f"• <{u}>" for u in all_urls[:10]) if all_urls else "none found"
+    summary = (
+        f"Deobfuscated **{source_label}** (`{len(res['source']):,}` chars, decoded blobs: `{res['decoded_count']}`)\n"
+        f"**Passes:** {layers_str}\n"
+        f"**Links found:**\n{links_preview}"
+    )
+    await interaction.followup.send(content=summary[:1950], file=discord_file, ephemeral=True)
+
+
 async def _fetch_script_from_url(url: str) -> str:
     cleaned = url.strip()
     parsed = urllib.parse.urlparse(cleaned)
@@ -1770,6 +1979,63 @@ async def giveaway_watcher():
 @giveaway_watcher.before_loop
 async def before_giveaway_watcher():
     await bot.wait_until_ready()
+
+
+@bot.tree.command(name="deobfuscate", description="Open a link or file, fetch its script, and deobfuscate/reveal its source & links")
+@app_commands.describe(
+    url="Link to open and fetch the script from (Luarmor, LuaProtect, raw, Pastebin, etc.)",
+    file="Attach an obfuscated .lua / .luau / .txt script file",
+    follow_links="Also open and fetch nested script links found inside (default: true)",
+    filename="Optional output filename (default: deobfuscated_<id>.lua)",
+)
+async def deobfuscate_cmd(
+    interaction: discord.Interaction,
+    url: str | None = None,
+    file: discord.Attachment | None = None,
+    follow_links: bool = True,
+    filename: str | None = None,
+):
+    if not is_staff(interaction):
+        await interaction.response.send_message("You don't have permission to use this.", ephemeral=True)
+        return
+
+    if url is None and file is None:
+        await interaction.response.send_message("Provide a `url` link or attach a `file` to deobfuscate.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        fetched_urls: list[str] = []
+        if file is not None:
+            raw_bytes = await file.read()
+            raw_code = raw_bytes.decode("utf-8", errors="replace")
+            source_label = file.filename
+            if follow_links:
+                for u in _extract_urls(raw_code)[:4]:
+                    try:
+                        child_code, visited = await _fetch_link_and_follow(u, depth=1, max_depth=2)
+                        fetched_urls.extend(visited)
+                        raw_code += f"\n\n-- [Fetched from {u}]\n" + child_code
+                    except Exception:
+                        pass
+        else:
+            target_url = (url or "").strip()
+            if follow_links:
+                raw_code, fetched_urls = await _fetch_link_and_follow(target_url, depth=0, max_depth=2)
+            else:
+                raw_code = await _fetch_script_from_url(target_url)
+                fetched_urls = [target_url]
+            source_label = target_url
+
+        await _deliver_deobfuscated_script(
+            interaction,
+            raw_code,
+            source_label=source_label,
+            fetched_urls=fetched_urls,
+            filename=filename,
+        )
+    except Exception as exc:
+        await interaction.followup.send(f"Deobfuscation failed: `{type(exc).__name__}: {exc}`", ephemeral=True)
 
 
 @bot.tree.command(name="giveaway", description="Start a giveaway in the current channel")
