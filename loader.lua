@@ -1,6 +1,6 @@
 -- Ayesha Loader : -- /Ayesha Loader
 local USERNAME = "your_username"
-local KEY = "SNOW-YOUR-KEY-HERE"
+local KEY = "AYESHA-YOUR-KEY-HERE"
 local HWID = (gethwid and tostring(gethwid())) or tostring(game:GetService("RbxAnalyticsService"):GetClientId())
 local HttpService = game:GetService("HttpService")
 
@@ -22,7 +22,7 @@ if not data.success then
     if data.reason == "HWID mismatch" then
         game:GetService("Players").LocalPlayer:Kick("Wrong device detected. Reset your HWID in the panel.")
     end
-    error("[snow.hub] " .. (data.reason or "Unknown error"))
+    error("[ayesha] " .. (data.reason or "Unknown error"))
 end
 
 loadstring(data.chunk)()
