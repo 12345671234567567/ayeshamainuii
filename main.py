@@ -49,6 +49,19 @@ LOG_WEBHOOK_URL = os.getenv("LOG_WEBHOOK_URL", "").strip()
 LOG_CHANNEL_ID = os.getenv("LOG_CHANNEL_ID", "1582744792507621487").strip()
 PORT = int(os.getenv("PORT", "8000"))
 
+# Optional external obfuscator APIs (used when mode is luaprotect / luarmor / luraph or auto)
+LUAPROTECT_API_URL = os.getenv("LUAPROTECT_API_URL", "").strip()
+LUAPROTECT_API_KEY = os.getenv("LUAPROTECT_API_KEY", "").strip()
+LUARMOR_API_URL = os.getenv("LUARMOR_API_URL", "https://api.luarmor.net").rstrip("/")
+LUARMOR_API_KEY = os.getenv("LUARMOR_API_KEY", "").strip()
+LUARMOR_PROJECT_ID = os.getenv("LUARMOR_PROJECT_ID", "").strip()
+LURAPH_API_KEY = os.getenv("LURAPH_API_KEY", "").strip()
+OBFUSCATE_PROVIDER_ORDER = [
+    x.strip().lower()
+    for x in os.getenv("OBFUSCATE_PROVIDER_ORDER", "luaprotect,luarmor,luraph,local").split(",")
+    if x.strip()
+]
+
 DATA_FILE = Path("data.json")
 PAYLOAD_MAIN_FILE = Path("payload.lua")
 PAYLOAD_MOBILE_FILE = Path("payload_mobile.lua")
@@ -79,7 +92,6 @@ PINK_SOFT_COLOR = discord.Color.from_rgb(255, 165, 222)  # soft pink
 PURPLE_COLOR = GREEN_PINK_COLOR
 SWAN_COLOR = GREEN_PINK_COLOR
 
-MAX_OBFUSCATE_BYTES = 1_500_000  # ~1.5 MB safety cap
 
 
 def _hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
@@ -173,7 +185,7 @@ def _strip_lua_comments(src: str) -> str:
     return "\n".join(lines)
 
 
-def obfuscate_luau_script(raw_lua: str, mode: str = "layered", label: str = "OBF") -> str:
+def obfuscate_luau_script(raw_lua: str, mode: str = "auto", label: str = "OBF") -> str:
     mode_norm = (mode or "layered").strip().lower()
     if mode_norm == "wrapper":
         return wrap_luau_payload(raw_lua, label)
@@ -248,6 +260,176 @@ local function {v_fn}()
 end
 return {v_fn}()
 """
+
+
+def _extract_lua_from_payload(data: Any) -> str | None:
+    if isinstance(data, str):
+        s = data.strip()
+        return s if s else None
+    if isinstance(data, dict):
+        for k in ("script", "obfuscated", "code", "result", "data", "content", "chunk", "loader"):
+            val = data.get(k)
+            if isinstance(val, str) and val.strip():
+                return val
+            if isinstance(val, dict):
+                nested = _extract_lua_from_payload(val)
+                if nested:
+                    return nested
+    return None
+
+
+def _http_json_request(url: str, method: str = "POST", headers: Dict[str, str] | None = None, payload: Dict[str, Any] | None = None, timeout: int = 45) -> Any:
+    hdrs = {"User-Agent": "Mozilla/5.0 (snow.hub obfuscator)", "Accept": "application/json, text/plain, */*"}
+    if headers:
+        hdrs.update(headers)
+    body_bytes = None
+    if payload is not None:
+        hdrs.setdefault("Content-Type", "application/json")
+        body_bytes = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=body_bytes, headers=hdrs, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw_text = resp.read().decode("utf-8", errors="replace")
+    try:
+        return json.loads(raw_text)
+    except Exception:
+        return raw_text
+
+
+async def _obfuscate_via_luaprotect(raw_lua: str, label: str) -> str:
+    if not LUAPROTECT_API_URL or not LUAPROTECT_API_KEY:
+        raise RuntimeError("LUAPROTECT_API_URL / LUAPROTECT_API_KEY not configured")
+    payload = {
+        "script": raw_lua,
+        "code": raw_lua,
+        "filename": f"{label.lower()}.lua",
+        "source": "snow.hub",
+    }
+    headers = {
+        "Authorization": f"Bearer {LUAPROTECT_API_KEY}",
+        "X-API-Key": LUAPROTECT_API_KEY,
+        "x-api-key": LUAPROTECT_API_KEY,
+    }
+    resp = await asyncio.to_thread(_http_json_request, LUAPROTECT_API_URL, "POST", headers, payload, 60)
+    extracted = _extract_lua_from_payload(resp)
+    if not extracted:
+        raise RuntimeError(f"LuaProtect returned unexpected response: {str(resp)[:240]}")
+    return extracted
+
+
+async def _obfuscate_via_luarmor(raw_lua: str, label: str) -> str:
+    if not LUARMOR_API_KEY:
+        raise RuntimeError("LUARMOR_API_KEY not configured")
+    headers = {"Authorization": LUARMOR_API_KEY, "apikey": LUARMOR_API_KEY}
+    endpoints = []
+    if LUARMOR_PROJECT_ID:
+        endpoints.append(f"{LUARMOR_API_URL}/v3/projects/{LUARMOR_PROJECT_ID}/obfuscate")
+    endpoints.append(f"{LUARMOR_API_URL}/v3/obfuscate")
+    payload = {
+        "script": raw_lua,
+        "code": raw_lua,
+        "filename": f"{label.lower()}.lua",
+    }
+    last_err: Exception | None = None
+    for ep in endpoints:
+        try:
+            resp = await asyncio.to_thread(_http_json_request, ep, "POST", headers, payload, 60)
+            extracted = _extract_lua_from_payload(resp)
+            if extracted:
+                return extracted
+            last_err = RuntimeError(f"Luarmor returned unexpected response: {str(resp)[:240]}")
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(f"Luarmor obfuscation failed: {last_err}")
+
+
+async def _obfuscate_via_luraph(raw_lua: str, label: str) -> str:
+    if not LURAPH_API_KEY:
+        raise RuntimeError("LURAPH_API_KEY not configured")
+    headers = {"Luraph-API-Key": LURAPH_API_KEY}
+    nodes_resp = await asyncio.to_thread(_http_json_request, "https://api.lura.ph/v1/obfuscate/nodes", "GET", headers, None, 30)
+    if not isinstance(nodes_resp, dict) or not nodes_resp.get("nodes"):
+        raise RuntimeError("Failed to fetch Luraph obfuscation nodes")
+    node_id = str(nodes_resp.get("recommendedId") or next(iter(nodes_resp["nodes"].keys())))
+    node_cfg = nodes_resp["nodes"].get(node_id) or {}
+    options: Dict[str, Any] = {}
+    for opt_key, opt_meta in (node_cfg.get("options") or {}).items():
+        if isinstance(opt_meta, dict):
+            choices = opt_meta.get("choices")
+            if isinstance(choices, list) and choices:
+                options[opt_key] = choices[0]
+            else:
+                options[opt_key] = False
+    job_resp = await asyncio.to_thread(
+        _http_json_request,
+        "https://api.lura.ph/v1/obfuscate/new",
+        "POST",
+        headers,
+        {
+            "fileName": f"{label.lower()}.lua",
+            "node": node_id,
+            "script": base64.b64encode(raw_lua.encode("utf-8")).decode("ascii"),
+            "options": options,
+            "enforceSettings": False,
+        },
+        45,
+    )
+    job_id = job_resp.get("jobId") if isinstance(job_resp, dict) else None
+    if not job_id:
+        raise RuntimeError(f"Luraph did not return jobId: {str(job_resp)[:200]}")
+
+    def _poll_and_download() -> str:
+        status_url = f"https://api.lura.ph/v1/obfuscate/status/{job_id}"
+        dl_url = f"https://api.lura.ph/v1/obfuscate/download/{job_id}"
+        for _ in range(60):
+            req = urllib.request.Request(status_url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                body = resp.read().decode("utf-8", errors="replace").strip()
+            if not body:
+                break
+            try:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict) and parsed.get("error"):
+                    raise RuntimeError(f"Luraph job error: {parsed['error']}")
+            except json.JSONDecodeError:
+                pass
+            time.sleep(2)
+        dl_req = urllib.request.Request(dl_url, headers=headers, method="GET")
+        with urllib.request.urlopen(dl_req, timeout=45) as dl_resp:
+            return dl_resp.read().decode("utf-8", errors="replace")
+
+    result_lua = await asyncio.to_thread(_poll_and_download)
+    if not result_lua.strip():
+        raise RuntimeError("Luraph returned empty output")
+    return result_lua
+
+
+async def obfuscate_script_smart(raw_lua: str, mode: str = "auto", label: str = "OBF") -> tuple[str, str]:
+    m = (mode or "auto").strip().lower()
+    provider_map = {
+        "luaprotect": _obfuscate_via_luaprotect,
+        "luarmor": _obfuscate_via_luarmor,
+        "luraph": _obfuscate_via_luraph,
+    }
+    if m in provider_map:
+        out = await provider_map[m](raw_lua, label)
+        return out, m
+    if m in ("wrapper", "raw_encode", "layered"):
+        return obfuscate_luau_script(raw_lua, mode=m, label=label), m
+
+    # "auto" / "all" / "everything": try configured providers in order, fallback to layered local
+    errors: list[str] = []
+    for prov in OBFUSCATE_PROVIDER_ORDER:
+        if prov == "local":
+            return obfuscate_luau_script(raw_lua, mode="layered", label=label), "local_layered"
+        fn = provider_map.get(prov)
+        if not fn:
+            continue
+        try:
+            out = await fn(raw_lua, label)
+            return out, prov
+        except Exception as exc:
+            errors.append(f"{prov}: {exc}")
+    return obfuscate_luau_script(raw_lua, mode="layered", label=label), "local_layered_fallback"
 
 
 def _kick_watcher(key: str, hwid: str) -> str:
@@ -1192,20 +1374,32 @@ async def testlog_cmd(interaction: discord.Interaction):
 
 # ---------------- OBFUSCATE COMMAND ----------------
 async def _fetch_script_from_url(url: str) -> str:
-    parsed = urllib.parse.urlparse(url.strip())
+    cleaned = url.strip()
+    parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("URL must start with http:// or https://")
 
+    # Normalize common share links to direct raw/download links when possible
+    if "pastebin.com/" in cleaned and "/raw/" not in cleaned:
+        paste_id = cleaned.rstrip("/").split("/")[-1]
+        if paste_id and paste_id != "raw":
+            cleaned = f"https://pastebin.com/raw/{paste_id}"
+    elif "github.com/" in cleaned and "/blob/" in cleaned:
+        cleaned = cleaned.replace("https://github.com/", "https://raw.githubusercontent.com/").replace("/blob/", "/")
+
     def _download() -> str:
         req = urllib.request.Request(
-            url.strip(),
-            headers={"User-Agent": "Mozilla/5.0 (snow.hub obfuscator)"},
+            cleaned,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "text/plain, text/html, application/octet-stream, */*",
+            },
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            content = resp.read(MAX_OBFUSCATE_BYTES + 1)
-        if len(content) > MAX_OBFUSCATE_BYTES:
-            raise ValueError("Remote script is too large (max 1.5 MB).")
-        return content.decode("utf-8", errors="replace")
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            content = resp.read()
+        text = content.decode("utf-8", errors="replace")
+        # If a Luarmor/loader page returned an HTML snippet containing loadstring/httpget, keep raw text
+        return text
 
     return await asyncio.to_thread(_download)
 
@@ -1220,12 +1414,9 @@ async def _deliver_obfuscated_script(
     if not raw_code.strip():
         await interaction.followup.send("The script source is empty.", ephemeral=True)
         return
-    if len(raw_code.encode("utf-8")) > MAX_OBFUSCATE_BYTES:
-        await interaction.followup.send("Script exceeds the 1.5 MB limit.", ephemeral=True)
-        return
 
     token_label = secrets.token_hex(4).upper()
-    obfuscated = obfuscate_luau_script(raw_code, mode=mode, label=token_label)
+    obfuscated, used_mode = await obfuscate_script_smart(raw_code, mode=mode, label=token_label)
 
     safe_name = (filename or f"obfuscated_{token_label.lower()}.lua").strip()
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", safe_name)
@@ -1235,7 +1426,7 @@ async def _deliver_obfuscated_script(
     buf = io.BytesIO(obfuscated.encode("utf-8"))
     discord_file = discord.File(fp=buf, filename=safe_name)
     await interaction.followup.send(
-        content=f"Obfuscated **{source_label}** (`mode={mode}`, `{len(obfuscated):,}` chars).",
+        content=f"Obfuscated **{source_label}** (`mode={used_mode}`, `{len(obfuscated):,}` chars).",
         file=discord_file,
         ephemeral=True,
     )
@@ -1244,7 +1435,7 @@ async def _deliver_obfuscated_script(
 class ObfuscateCodeModal(discord.ui.Modal, title="obfuscate script"):
     mode_input = discord.ui.TextInput(
         label="mode (layered / wrapper / raw_encode)",
-        default="layered",
+        default="auto",
         required=False,
         max_length=20,
     )
@@ -1259,8 +1450,8 @@ class ObfuscateCodeModal(discord.ui.Modal, title="obfuscate script"):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         mode = (self.mode_input.value or "layered").strip().lower()
-        if mode not in ("layered", "wrapper", "raw_encode"):
-            mode = "layered"
+        if mode not in ("auto", "luaprotect", "luarmor", "luraph", "layered", "wrapper", "raw_encode"):
+            mode = "auto"
         await _deliver_obfuscated_script(
             interaction,
             self.code_input.value,
@@ -1278,9 +1469,13 @@ class ObfuscateCodeModal(discord.ui.Modal, title="obfuscate script"):
 )
 @app_commands.choices(
     mode=[
-        app_commands.Choice(name="layered (strip comments + multi-pass)", value="layered"),
-        app_commands.Choice(name="wrapper (existing XOR + base64 loader)", value="wrapper"),
-        app_commands.Choice(name="raw_encode (hex byte table)", value="raw_encode"),
+        app_commands.Choice(name="auto (LuaProtect -> Luarmor -> Luraph -> local)", value="auto"),
+        app_commands.Choice(name="luaprotect (API)", value="luaprotect"),
+        app_commands.Choice(name="luarmor (API)", value="luarmor"),
+        app_commands.Choice(name="luraph (API)", value="luraph"),
+        app_commands.Choice(name="layered (local strip comments + multi-pass)", value="layered"),
+        app_commands.Choice(name="wrapper (local XOR + base64 loader)", value="wrapper"),
+        app_commands.Choice(name="raw_encode (local hex byte table)", value="raw_encode"),
     ]
 )
 async def obfuscate_cmd(
@@ -1301,9 +1496,6 @@ async def obfuscate_cmd(
     await interaction.response.defer(ephemeral=True)
     try:
         if file is not None:
-            if file.size > MAX_OBFUSCATE_BYTES:
-                await interaction.followup.send("Attached file is too large (max 1.5 MB).", ephemeral=True)
-                return
             raw_bytes = await file.read()
             raw_code = raw_bytes.decode("utf-8", errors="replace")
             source_label = file.filename
