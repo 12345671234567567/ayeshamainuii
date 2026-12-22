@@ -49,18 +49,13 @@ PAYLOAD_MOBILE_FILE = Path("payload_mobile.lua")
 PAYLOAD_SKIN_CHANGER_FILE = Path("payload_skin_changer.lua")
 PAYLOAD_MOBILE_SKIN_CHANGER_FILE = Path("payload_mobile_skin_changer.lua")
 
-# Wicked / Ariana Grande (Glinda & Elphaba) theme
-PANEL_CUTE_GIF_URL = (
-    "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExaTNrZ3J5NmZsMWFlYTJtODEwM281cHBoaXhwdmF3Yzk2c3VobG9zcyZlcD12MV9naWZzX3NlYXJjaCZjdD1n/Lgkh9ovlZtAGivv2u3/giphy.gif"
-)
-GLINDA_GIF_URL = os.getenv("GLINDA_GIF_URL", PANEL_CUTE_GIF_URL).strip() or PANEL_CUTE_GIF_URL
-ELPHABA_GIF_URL = os.getenv("ELPHABA_GIF_URL", PANEL_CUTE_GIF_URL).strip() or PANEL_CUTE_GIF_URL
-
-GLINDA_PINK_COLOR = discord.Color.from_rgb(255, 110, 199)      # bubble pink
-GLINDA_SOFT_COLOR = discord.Color.from_rgb(255, 165, 222)      # soft glinda pink
-ELPHABA_GREEN_COLOR = discord.Color.from_rgb(46, 204, 113)     # emerald green
-ELPHABA_DARK_COLOR = discord.Color.from_rgb(30, 132, 73)       # deep oz green
-GREEN_PINK_COLOR = GLINDA_PINK_COLOR
+# Aesthetic cream palette (no GIFs, no theme references, no emojis)
+CREAM_PRIMARY_COLOR = discord.Color.from_rgb(245, 238, 224)    # warm cream
+CREAM_SOFT_COLOR = discord.Color.from_rgb(235, 224, 204)       # soft linen cream
+CREAM_ACCENT_COLOR = discord.Color.from_rgb(214, 196, 168)     # oat sand
+CREAM_LOG_COLOR = (235, 224, 204)
+CREAM_ALERT_COLOR = (196, 154, 126)
+CREAM_OK_COLOR = (168, 178, 156)
 
 
 def _hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
@@ -210,7 +205,7 @@ class LogActionView(discord.ui.View):
             return None
         return key, entry
 
-    @discord.ui.button(label="💚 open acc", style=discord.ButtonStyle.primary, custom_id="snow_log_open_acc")
+    @discord.ui.button(label="open acc", style=discord.ButtonStyle.secondary, custom_id="snow_log_open_acc")
     async def open_acc_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not is_staff(interaction):
             await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
@@ -257,9 +252,9 @@ class LogActionView(discord.ui.View):
             lines.append(f"**hwid:** `{hwid}`")
 
         emb = discord.Embed(
-            title="💚 account details",
+            title="account details",
             description="\n".join(lines),
-            color=GREEN_PINK_COLOR,
+            color=CREAM_PRIMARY_COLOR,
         )
         thumb = rbx_prof.get("avatar_url") or dc_prof.get("avatar_url") or ""
         if thumb:
@@ -269,7 +264,7 @@ class LogActionView(discord.ui.View):
         if roblox_id.isdigit():
             link_view.add_item(
                 discord.ui.Button(
-                    label="💚 open roblox acc",
+                    label="open roblox acc",
                     style=discord.ButtonStyle.link,
                     url=f"https://www.roblox.com/users/{roblox_id}/profile",
                 )
@@ -285,7 +280,7 @@ class LogActionView(discord.ui.View):
 
         await interaction.followup.send(embed=emb, view=link_view if link_view.children else None, ephemeral=True)
 
-    @discord.ui.button(label="🩷 revoke key", style=discord.ButtonStyle.danger, custom_id="snow_log_revoke_key")
+    @discord.ui.button(label="revoke key", style=discord.ButtonStyle.danger, custom_id="snow_log_revoke_key")
     async def revoke_key_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         target = await self._target(interaction)
         if not target:
@@ -296,7 +291,7 @@ class LogActionView(discord.ui.View):
         note = " the player is online right now and will be kicked within a few seconds." if _is_online(key) else ""
         await interaction.response.send_message(f"revoked key `{key}`.{note}", ephemeral=True)
 
-    @discord.ui.button(label="💚 kick player", style=discord.ButtonStyle.secondary, custom_id="snow_log_kick_player")
+    @discord.ui.button(label="kick player", style=discord.ButtonStyle.secondary, custom_id="snow_log_kick_player")
     async def kick_player_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         target = await self._target(interaction)
         if not target:
@@ -327,7 +322,7 @@ def _build_log_view(roblox_id: str = "") -> discord.ui.View:
     if rid.isdigit():
         view.add_item(
             discord.ui.Button(
-                label="💚 open roblox acc",
+                label="open roblox acc",
                 style=discord.ButtonStyle.link,
                 url=f"https://www.roblox.com/users/{rid}/profile",
             )
@@ -368,7 +363,7 @@ async def _build_log_embed(
     hwid: str | None = None,
     roblox_id: str | None = None,
     discord_id: str | None = None,
-    color_rgb: tuple[int, int, int] = (255, 110, 199),
+    color_rgb: tuple[int, int, int] = CREAM_LOG_COLOR,
     player_name: str = "",
     display_name: str = "",
     place_id: str = "",
@@ -491,7 +486,7 @@ async def send_loader_log(
     hwid: str | None = None,
     roblox_id: str | None = None,
     discord_id: str | None = None,
-    color_rgb: tuple[int, int, int] = (255, 110, 199),
+    color_rgb: tuple[int, int, int] = CREAM_LOG_COLOR,
     player_name: str = "",
     display_name: str = "",
     place_id: str = "",
@@ -561,7 +556,7 @@ async def get_loader(request: Request):
             key=key or "missing",
             hwid=hwid or "none",
             roblox_id=roblox_id or "none",
-            color_rgb=(255, 70, 165),
+            color_rgb=CREAM_ALERT_COLOR,
             **client_info,
         )
         return {"success": False, "reason": "Invalid key"}
@@ -579,7 +574,7 @@ async def get_loader(request: Request):
             hwid=hwid or "none",
             roblox_id=roblox_id or "none",
             discord_id=discord_uid or None,
-            color_rgb=(255, 70, 165),
+            color_rgb=CREAM_ALERT_COLOR,
             **client_info,
         )
         return {"success": False, "reason": "Key revoked"}
@@ -601,7 +596,7 @@ async def get_loader(request: Request):
             hwid=f"got: {hwid} | bound: {bound_hwid}",
             roblox_id=roblox_id or "none",
             discord_id=discord_uid or None,
-            color_rgb=(80, 235, 155),
+            color_rgb=CREAM_ALERT_COLOR,
             **client_info,
         )
         return {"success": False, "reason": "HWID mismatch"}
@@ -632,7 +627,7 @@ async def get_loader(request: Request):
         hwid=hwid or "none",
         roblox_id=roblox_id or "none",
         discord_id=discord_uid or None,
-        color_rgb=(80, 235, 155),
+        color_rgb=CREAM_OK_COLOR,
         **client_info,
     )
 
@@ -724,8 +719,8 @@ def fancy(text, style: str = "smallcaps"):
     return "".join(part if i % 2 else apply_font(part, style) for i, part in enumerate(parts))
 
 
-def _cute_font(text: str) -> str:
-    return apply_font(text, "vaporwave")
+def _cream_font(text: str) -> str:
+    return apply_font(text, "smallcaps")
 
 
 _embed_to_dict = discord.Embed.to_dict
@@ -898,66 +893,55 @@ def _fmt_bracket_ids(raw_or_set: set[str] | str | None, mention_role: bool = Fal
 
 
 def build_main_panel_embed() -> discord.Embed:
-    embed = discord.Embed(
+    return discord.Embed(
+        title="ayesha // main panel",
         description=(
-            "꧁⎝ 𓆩༺✧༻𓆪 ⎠꧂\n"
-            "- ꒰১ ໒꒱ 𝐰𝐞𝐥𝐜𝐨𝐦𝐞 𝐭𝐨 𝐚𝐲𝐞𝐬𝐡𝐚 // 𝐠𝐥𝐢𝐧𝐝𝐚 𝐩𝐚𝐧𝐞𝐥\n"
-            "-   ⋆˚࿔  popular & bubbly ~ main + mobile main below 🫧🩷\n"
-            "- 🩷 register  ˖  🎀 get key  ˖  🌸 get script  ˖  💗 reset hwid\n\n"
-            "⊹₊˚‧︵‿₊୨୧₊‿︵‧˚₊⊹"
+            "────────────────────────\n"
+            "main script and mobile main controls.\n"
+            "register  /  get key  /  get script  /  reset hwid\n"
+            "────────────────────────"
         ),
-        color=GLINDA_PINK_COLOR,
+        color=CREAM_PRIMARY_COLOR,
     )
-    embed.set_image(url=GLINDA_GIF_URL)
-    return embed
 
 
 def build_skin_panel_embed() -> discord.Embed:
-    embed = discord.Embed(
+    return discord.Embed(
+        title="ayesha // skin changer panel",
         description=(
-            "꧁⎝ 𓆩༺✧༻𓆪 ⎠꧂\n"
-            "- ꒰১ ໒꒱ 𝐰𝐞𝐥𝐜𝐨𝐦𝐞 𝐭𝐨 𝐚𝐲𝐞𝐬𝐡𝐚 // 𝐞𝐥𝐩𝐡𝐚𝐛𝐚 𝐩𝐚𝐧𝐞𝐥\n"
-            "-   ⋆˚࿔  defying gravity ~ skin changer + mobile skin below 🖤💚\n"
-            "- 💚 register  ˖  🪄 get key  ˖  🌿 get script  ˖  🖤 reset hwid\n\n"
-            "⊹₊˚‧︵‿₊୨୧₊‿︵‧˚₊⊹"
+            "────────────────────────\n"
+            "skin changer and mobile skin controls.\n"
+            "register  /  get key  /  get script  /  reset hwid\n"
+            "────────────────────────"
         ),
-        color=ELPHABA_GREEN_COLOR,
+        color=CREAM_SOFT_COLOR,
     )
-    embed.set_image(url=ELPHABA_GIF_URL)
-    return embed
 
 
 def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     v = _normalize_variant(variant)
-    is_elphaba = v in ("skin_changer", "mobile_skin")
     label_map = {
-        "mobile": "glinda // mobile main",
-        "skin_changer": "elphaba // skin changer",
-        "mobile_skin": "elphaba // mobile skin",
-        "main": "glinda // main",
+        "mobile": "mobile main",
+        "skin_changer": "skin changer",
+        "mobile_skin": "mobile skin",
+        "main": "main",
     }
     label = label_map[v]
-    accent = "💚" if is_elphaba else "🩷"
-    spark = "🪄" if is_elphaba else "🎀"
-    color = ELPHABA_DARK_COLOR if is_elphaba else GLINDA_SOFT_COLOR
-    thumb = ELPHABA_GIF_URL if is_elphaba else GLINDA_GIF_URL
+    color = CREAM_ACCENT_COLOR if v in ("skin_changer", "mobile_skin") else CREAM_SOFT_COLOR
 
     embed = discord.Embed(
-        title=f"₊˚ʚ {accent} {_cute_font('ayesha')} // {_cute_font(label)} {spark} ɞ˚₊",
+        title=f"ayesha // {_cream_font(label)}",
         description=(
-            f"{accent} *{_cute_font(label + ' menu')}* {spark} ‧₊˚ ⋅\n"
-            f"╭─────────── ⋆ {accent} ⋆ ───────────╮\n"
-            "│ manage your account, key, script, or hwid below \n"
-            f"╰─────────── ⋆ {accent} ⋆ ───────────╯"
+            f"manage your account, key, script, or hwid for **{label}**.\n"
+            "────────────────────────"
         ),
         color=color,
     )
-    embed.set_thumbnail(url=thumb)
-    embed.add_field(name=f"{accent} ₊˚ {_cute_font('register')} ˚₊", value="╰─ create your account and get your `AYESHA-...` key.", inline=False)
-    embed.add_field(name=f"{spark} ₊˚ {_cute_font('get key')} ˚₊", value="╰─ verify your login to view your key.", inline=False)
-    embed.add_field(name=f"✨ ₊˚ {_cute_font('get script')} ˚₊", value=f"╰─ verify your login & key for **{label}**.", inline=False)
-    embed.add_field(name=f"🖤 ₊˚ {_cute_font('reset hwid')} ˚₊", value="╰─ reset your bound hwid for a new device.", inline=False)
-    embed.set_footer(text=f"{accent} {_cute_font('ayesha')} ~ {label} {spark}")
+    embed.add_field(name="register", value="create your account and receive your `AYESHA-...` key.", inline=False)
+    embed.add_field(name="get key", value="verify your login to view your key.", inline=False)
+    embed.add_field(name="get script", value=f"verify your login and key for **{label}**.", inline=False)
+    embed.add_field(name="reset hwid", value="clear your bound hwid for a new device.", inline=False)
+    embed.set_footer(text=f"ayesha ~ {label}")
     return embed
 
 
@@ -1184,17 +1168,15 @@ class SnowCategoryMenuView(discord.ui.View):
             "main": "snow_menu_main",
         }
         prefix = prefix_map[self.variant]
-        is_elphaba = self.variant in ("skin_changer", "mobile_skin")
-        style = discord.ButtonStyle.success if is_elphaba else discord.ButtonStyle.secondary
 
         buttons = (
-            (("💚 register" if is_elphaba else "🩷 register"), "register", self._on_register),
-            (("🪄 get key" if is_elphaba else "🎀 get key"), "get_key", self._on_get_key),
-            (("🌿 get script" if is_elphaba else "🌸 get script"), "get_script", self._on_get_script),
-            (("🖤 reset hwid" if is_elphaba else "💗 reset hwid"), "reset_hwid", self._on_reset_hwid),
+            ("register", "register", self._on_register),
+            ("get key", "get_key", self._on_get_key),
+            ("get script", "get_script", self._on_get_script),
+            ("reset hwid", "reset_hwid", self._on_reset_hwid),
         )
         for label, suffix, cb in buttons:
-            btn = discord.ui.Button(label=label, style=style, custom_id=f"{prefix}_{suffix}")
+            btn = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, custom_id=f"{prefix}_{suffix}")
             btn.callback = cb
             self.add_item(btn)
 
@@ -1231,7 +1213,7 @@ class MainPanelView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="🩷 glinda main", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_main")
+    @discord.ui.button(label="main script", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_main")
     async def main_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "main"):
             await interaction.response.send_message(
@@ -1240,7 +1222,7 @@ class MainPanelView(discord.ui.View):
                 ephemeral=True,
             )
 
-    @discord.ui.button(label="🎀 glinda mobile", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_mobile_main")
+    @discord.ui.button(label="mobile main", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_mobile_main")
     async def mobile_main_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "mobile"):
             await interaction.response.send_message(
@@ -1260,7 +1242,7 @@ class SkinPanelView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="💚 elphaba skins", style=discord.ButtonStyle.success, custom_id="ayesha_panel_cat_skin_changer")
+    @discord.ui.button(label="skin changer", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_skin_changer")
     async def skin_changer_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "skin_changer"):
             await interaction.response.send_message(
@@ -1269,7 +1251,7 @@ class SkinPanelView(discord.ui.View):
                 ephemeral=True,
             )
 
-    @discord.ui.button(label="🪄 elphaba mobile", style=discord.ButtonStyle.success, custom_id="ayesha_panel_cat_mobile_skin")
+    @discord.ui.button(label="mobile skin", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_mobile_skin")
     async def mobile_skin_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "mobile_skin"):
             await interaction.response.send_message(
@@ -1345,7 +1327,7 @@ def _resolve_role_ids(raw: str | None, guild: discord.Guild | None) -> set[str]:
     return parsed
 
 
-@bot.tree.command(name="mainpanel", description="post the ayesha glinda main script panel (main + mobile main)")
+@bot.tree.command(name="mainpanel", description="post the ayesha main script panel (main + mobile main)")
 @app_commands.describe(
     main_script_access="role id(s), mention(s), or role name(s) for main script",
     mobile_access="role id(s), mention(s), or role name(s) for mobile main script",
@@ -1388,13 +1370,13 @@ async def mainpanel_cmd(
             traceback.print_exc()
             await interaction.followup.send(f"couldn't post the main panel with the video: `{type(exc).__name__}: {exc}`", ephemeral=True)
             return
-        await interaction.followup.send("glinda main panel posted with your video.", ephemeral=True)
+        await interaction.followup.send("main panel posted with your video.", ephemeral=True)
         return
 
     await interaction.response.send_message(embed=build_main_panel_embed(), view=MainPanelView())
 
 
-@bot.tree.command(name="skinpanel", description="post the ayesha elphaba skin changer panel (skin changer + mobile skin)")
+@bot.tree.command(name="skinpanel", description="post the ayesha skin changer panel (skin changer + mobile skin)")
 @app_commands.describe(
     skin_access="role id(s), mention(s), or role name(s) for skin changer",
     mobile_skin_access="role id(s), mention(s), or role name(s) for mobile skin changer",
@@ -1437,13 +1419,13 @@ async def skinpanel_cmd(
             traceback.print_exc()
             await interaction.followup.send(f"couldn't post the skin panel with the video: `{type(exc).__name__}: {exc}`", ephemeral=True)
             return
-        await interaction.followup.send("elphaba skin changer panel posted with your video.", ephemeral=True)
+        await interaction.followup.send("skin changer panel posted with your video.", ephemeral=True)
         return
 
     await interaction.response.send_message(embed=build_skin_panel_embed(), view=SkinPanelView())
 
 
-@bot.tree.command(name="setmainaccess", description="configure access roles for the glinda main panel")
+@bot.tree.command(name="setmainaccess", description="configure access roles for the main panel")
 async def setmainaccess_cmd(
     interaction: discord.Interaction,
     main_role_ids: str | None = None,
@@ -1466,7 +1448,7 @@ async def setmainaccess_cmd(
     _save_access_to_db()
     await interaction.response.send_message(
         (
-            "updated glinda main panel access ~\n"
+            "updated main panel access ~\n"
             f"owner id {_fmt_bracket_ids(OWNER_IDS, mention_role=False)}\n"
             f"main role id {_fmt_bracket_ids(PANEL_ROLE_IDS, mention_role=True)}\n"
             f"mobile role id {_fmt_bracket_ids(MOBILE_ROLE_IDS, mention_role=True)}\n"
@@ -1476,7 +1458,7 @@ async def setmainaccess_cmd(
     )
 
 
-@bot.tree.command(name="setskinaccess", description="configure access roles for the elphaba skin changer panel")
+@bot.tree.command(name="setskinaccess", description="configure access roles for the skin changer panel")
 async def setskinaccess_cmd(
     interaction: discord.Interaction,
     skin_changer_role_ids: str | None = None,
@@ -1499,7 +1481,7 @@ async def setskinaccess_cmd(
     _save_access_to_db()
     await interaction.response.send_message(
         (
-            "updated elphaba skin panel access ~\n"
+            "updated skin panel access ~\n"
             f"owner id {_fmt_bracket_ids(OWNER_IDS, mention_role=False)}\n"
             f"skin changer role id {_fmt_bracket_ids(SKIN_CHANGER_ROLE_IDS, mention_role=True)}\n"
             f"mobile skin role id {_fmt_bracket_ids(MOBILE_SKIN_CHANGER_ROLE_IDS, mention_role=True)}\n"
