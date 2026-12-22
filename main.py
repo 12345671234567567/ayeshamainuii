@@ -1373,7 +1373,7 @@ async def testlog_cmd(interaction: discord.Interaction):
 
 
 # ---------------- OBFUSCATE COMMAND ----------------
-_URL_PATTERN = re.compile(r"https?://[^\s"'<>()\\]+", re.IGNORECASE)
+_URL_PATTERN = re.compile(r"""https?://[^\s"\'<>()\\]+""", re.IGNORECASE)
 _HEX_BYTE_SEQ_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2}){4,}")
 _ESC_BYTE_SEQ_RE = re.compile(r"(?:\\[0-9]{1,3}){4,}")
 _LUA_HEX_TABLE_RE = re.compile(r"0x[0-9a-fA-F]{2}(?:\s*,\s*0x[0-9a-fA-F]{2}){8,}")
@@ -1511,13 +1511,10 @@ def deobfuscate_script_source(raw_text: str, max_passes: int = 6) -> dict[str, A
     # Build best readable source view
     sections: list[str] = []
     if discovered_urls:
-        sections.append("-- Extracted Links:
-" + "\n".join(f"--   {u}" for u in discovered_urls))
-    sections.append("-- Primary / Unwrapped Source:
-" + current)
+        sections.append("-- Extracted Links:\n" + "\n".join(f"--   {u}" for u in discovered_urls))
+    sections.append("-- Primary / Unwrapped Source:\n" + current)
     for idx, blob in enumerate(decoded_blobs[:5], 1):
-        sections.append(f"-- Decoded Payload #{idx}:
-" + blob)
+        sections.append(f"-- Decoded Payload #{idx}:\n" + blob)
 
     combined = "\n\n".join(sections)
     return {
