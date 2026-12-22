@@ -49,7 +49,13 @@ PAYLOAD_MOBILE_FILE = Path("payload_mobile.lua")
 PAYLOAD_SKIN_CHANGER_FILE = Path("payload_skin_changer.lua")
 PAYLOAD_MOBILE_SKIN_CHANGER_FILE = Path("payload_mobile_skin_changer.lua")
 
-# Aesthetic cream palette (no GIFs, no theme references, no emojis)
+# Aesthetic cream palette + decorative symbols (no emojis)
+PANEL_GIF_URL = (
+    "https://media.giphy.com/media/v1.Y2lkPWVjZjA1ZTQ3aDI5ZWFkanFoOWM0a3M3Z3I1d2Exbm9sNjNyNzJpNjZheXQ5Mzh0ZSZlcD12MV9naWZzX3JlbGF0ZWQmY3Q9Zw/DIYVI7Iz4dmnu/giphy.gif"
+)
+MAIN_PANEL_GIF_URL = os.getenv("MAIN_PANEL_GIF_URL", PANEL_GIF_URL).strip() or PANEL_GIF_URL
+SKIN_PANEL_GIF_URL = os.getenv("SKIN_PANEL_GIF_URL", PANEL_GIF_URL).strip() or PANEL_GIF_URL
+
 CREAM_PRIMARY_COLOR = discord.Color.from_rgb(245, 238, 224)    # warm cream
 CREAM_SOFT_COLOR = discord.Color.from_rgb(235, 224, 204)       # soft linen cream
 CREAM_ACCENT_COLOR = discord.Color.from_rgb(214, 196, 168)     # oat sand
@@ -252,7 +258,7 @@ class LogActionView(discord.ui.View):
             lines.append(f"**hwid:** `{hwid}`")
 
         emb = discord.Embed(
-            title="account details",
+            title="ㆍ ♱ ㆍ account details ㆍ ♱ ㆍ",
             description="\n".join(lines),
             color=CREAM_PRIMARY_COLOR,
         )
@@ -893,29 +899,33 @@ def _fmt_bracket_ids(raw_or_set: set[str] | str | None, mention_role: bool = Fal
 
 
 def build_main_panel_embed() -> discord.Embed:
-    return discord.Embed(
-        title="ayesha // main panel",
+    embed = discord.Embed(
+        title="╭・✦・ ayesha // main panel ・✦・╮",
         description=(
-            "────────────────────────\n"
-            "main script and mobile main controls.\n"
-            "register  /  get key  /  get script  /  reset hwid\n"
-            "────────────────────────"
+            "︶︶ ⊹ ˚ ㆍ ♱ ㆍ ˚ ⊹ ︶︶\n"
+            "main script and mobile main controls\n"
+            "register ㆍ get key ㆍ get script ㆍ reset hwid\n"
+            "╰・✦・ ︶︶ ⊹ ˚ ㆍ ♱ ㆍ ˚ ⊹ ︶︶ ・✦・╯"
         ),
         color=CREAM_PRIMARY_COLOR,
     )
+    embed.set_image(url=MAIN_PANEL_GIF_URL)
+    return embed
 
 
 def build_skin_panel_embed() -> discord.Embed:
-    return discord.Embed(
-        title="ayesha // skin changer panel",
+    embed = discord.Embed(
+        title="╭・✦・ ayesha // skin changer panel ・✦・╮",
         description=(
-            "────────────────────────\n"
-            "skin changer and mobile skin controls.\n"
-            "register  /  get key  /  get script  /  reset hwid\n"
-            "────────────────────────"
+            "︶︶ ⊹ ˚ ㆍ ♱ ㆍ ˚ ⊹ ︶︶\n"
+            "skin changer and mobile skin controls\n"
+            "register ㆍ get key ㆍ get script ㆍ reset hwid\n"
+            "╰・✦・ ︶︶ ⊹ ˚ ㆍ ♱ ㆍ ˚ ⊹ ︶︶ ・✦・╯"
         ),
         color=CREAM_SOFT_COLOR,
     )
+    embed.set_image(url=SKIN_PANEL_GIF_URL)
+    return embed
 
 
 def build_category_menu_embed(variant: str = "main") -> discord.Embed:
@@ -930,18 +940,19 @@ def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     color = CREAM_ACCENT_COLOR if v in ("skin_changer", "mobile_skin") else CREAM_SOFT_COLOR
 
     embed = discord.Embed(
-        title=f"ayesha // {_cream_font(label)}",
+        title=f"╭・✦・ {_cream_font(label)} ・✦・╮",
         description=(
+            f"︶︶ ⊹ ˚ ㆍ ♱ ㆍ ˚ ⊹ ︶︶\n"
             f"manage your account, key, script, or hwid for **{label}**.\n"
-            "────────────────────────"
+            "╰・✦・ ︶︶ ⊹ ˚ ㆍ ♱ ㆍ ˚ ⊹ ︶︶ ・✦・╯"
         ),
         color=color,
     )
-    embed.add_field(name="register", value="create your account and receive your `AYESHA-...` key.", inline=False)
-    embed.add_field(name="get key", value="verify your login to view your key.", inline=False)
-    embed.add_field(name="get script", value=f"verify your login and key for **{label}**.", inline=False)
-    embed.add_field(name="reset hwid", value="clear your bound hwid for a new device.", inline=False)
-    embed.set_footer(text=f"ayesha ~ {label}")
+    embed.add_field(name="ㆍ ♱ ㆍ register", value="╰─ create your account and receive your `AYESHA-...` key.", inline=False)
+    embed.add_field(name="ㆍ ♱ ㆍ get key", value="╰─ verify your login to view your key.", inline=False)
+    embed.add_field(name="ㆍ ♱ ㆍ get script", value=f"╰─ verify your login and key for **{label}**.", inline=False)
+    embed.add_field(name="ㆍ ♱ ㆍ reset hwid", value="╰─ clear your bound hwid for a new device.", inline=False)
+    embed.set_footer(text=f"ㆍ ♱ ㆍ ayesha ~ {label} ㆍ ♱ ㆍ")
     return embed
 
 
