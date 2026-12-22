@@ -49,14 +49,18 @@ PAYLOAD_MOBILE_FILE = Path("payload_mobile.lua")
 PAYLOAD_SKIN_CHANGER_FILE = Path("payload_skin_changer.lua")
 PAYLOAD_MOBILE_SKIN_CHANGER_FILE = Path("payload_mobile_skin_changer.lua")
 
-# panel (main panel + category menus) uses the new gif
+# Wicked / Ariana Grande (Glinda & Elphaba) theme
 PANEL_CUTE_GIF_URL = (
     "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExaTNrZ3J5NmZsMWFlYTJtODEwM281cHBoaXhwdmF3Yzk2c3VobG9zcyZlcD12MV9naWZzX3NlYXJjaCZjdD1n/Lgkh9ovlZtAGivv2u3/giphy.gif"
 )
+GLINDA_GIF_URL = os.getenv("GLINDA_GIF_URL", PANEL_CUTE_GIF_URL).strip() or PANEL_CUTE_GIF_URL
+ELPHABA_GIF_URL = os.getenv("ELPHABA_GIF_URL", PANEL_CUTE_GIF_URL).strip() or PANEL_CUTE_GIF_URL
 
-GREEN_PINK_COLOR = discord.Color.from_rgb(255, 110, 199)
-PINK_COLOR = discord.Color.from_rgb(255, 110, 199)       # hot pink
-PINK_SOFT_COLOR = discord.Color.from_rgb(255, 165, 222)  # soft pink
+GLINDA_PINK_COLOR = discord.Color.from_rgb(255, 110, 199)      # bubble pink
+GLINDA_SOFT_COLOR = discord.Color.from_rgb(255, 165, 222)      # soft glinda pink
+ELPHABA_GREEN_COLOR = discord.Color.from_rgb(46, 204, 113)     # emerald green
+ELPHABA_DARK_COLOR = discord.Color.from_rgb(30, 132, 73)       # deep oz green
+GREEN_PINK_COLOR = GLINDA_PINK_COLOR
 
 
 def _hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
@@ -775,7 +779,8 @@ class ScriptBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
-        self.add_view(SnowPanelView())
+        self.add_view(MainPanelView())
+        self.add_view(SkinPanelView())
         self.add_view(SnowCategoryMenuView(variant="main"))
         self.add_view(SnowCategoryMenuView(variant="mobile"))
         self.add_view(SnowCategoryMenuView(variant="skin_changer"))
@@ -892,51 +897,67 @@ def _fmt_bracket_ids(raw_or_set: set[str] | str | None, mention_role: bool = Fal
     return "[ " + ", ".join(f"<@{uid}> (`{uid}`)" for uid in items) + " ]"
 
 
-def build_panel_embed(
-    owner_id: str | None = None,
-    customer_role_id: str | None = None,
-    owner_role: str | None = None,
-) -> discord.Embed:
+def build_main_panel_embed() -> discord.Embed:
     embed = discord.Embed(
         description=(
             "꧁⎝ 𓆩༺✧༻𓆪 ⎠꧂\n"
-            "- ꒰১ ໒꒱ 𝐰𝐞𝐥𝐜𝐨𝐦𝐞 𝐭𝐨 𝐚𝐲𝐞𝐬𝐡𝐚 𝐩𝐚𝐧𝐞𝐥\n"
-            "-   ⋆˚࿔  pick a build button below to open your main script ! 🩷\n"
-            "- 🩷 register  ˖  🎀 get key ˖ 🌸 get script ˖ 💗 reset hwid\n\n"
+            "- ꒰১ ໒꒱ 𝐰𝐞𝐥𝐜𝐨𝐦𝐞 𝐭𝐨 𝐚𝐲𝐞𝐬𝐡𝐚 // 𝐠𝐥𝐢𝐧𝐝𝐚 𝐩𝐚𝐧𝐞𝐥\n"
+            "-   ⋆˚࿔  popular & bubbly ~ main + mobile main below 🫧🩷\n"
+            "- 🩷 register  ˖  🎀 get key  ˖  🌸 get script  ˖  💗 reset hwid\n\n"
             "⊹₊˚‧︵‿₊୨୧₊‿︵‧˚₊⊹"
         ),
-        color=PINK_COLOR,
+        color=GLINDA_PINK_COLOR,
     )
-    embed.set_image(url=PANEL_CUTE_GIF_URL)
+    embed.set_image(url=GLINDA_GIF_URL)
+    return embed
+
+
+def build_skin_panel_embed() -> discord.Embed:
+    embed = discord.Embed(
+        description=(
+            "꧁⎝ 𓆩༺✧༻𓆪 ⎠꧂\n"
+            "- ꒰১ ໒꒱ 𝐰𝐞𝐥𝐜𝐨𝐦𝐞 𝐭𝐨 𝐚𝐲𝐞𝐬𝐡𝐚 // 𝐞𝐥𝐩𝐡𝐚𝐛𝐚 𝐩𝐚𝐧𝐞𝐥\n"
+            "-   ⋆˚࿔  defying gravity ~ skin changer + mobile skin below 🖤💚\n"
+            "- 💚 register  ˖  🪄 get key  ˖  🌿 get script  ˖  🖤 reset hwid\n\n"
+            "⊹₊˚‧︵‿₊୨୧₊‿︵‧˚₊⊹"
+        ),
+        color=ELPHABA_GREEN_COLOR,
+    )
+    embed.set_image(url=ELPHABA_GIF_URL)
     return embed
 
 
 def build_category_menu_embed(variant: str = "main") -> discord.Embed:
     v = _normalize_variant(variant)
+    is_elphaba = v in ("skin_changer", "mobile_skin")
     label_map = {
-        "mobile": "mobile main",
-        "skin_changer": "skin changer",
-        "mobile_skin": "mobile skin",
-        "main": "main",
+        "mobile": "glinda // mobile main",
+        "skin_changer": "elphaba // skin changer",
+        "mobile_skin": "elphaba // mobile skin",
+        "main": "glinda // main",
     }
     label = label_map[v]
+    accent = "💚" if is_elphaba else "🩷"
+    spark = "🪄" if is_elphaba else "🎀"
+    color = ELPHABA_DARK_COLOR if is_elphaba else GLINDA_SOFT_COLOR
+    thumb = ELPHABA_GIF_URL if is_elphaba else GLINDA_GIF_URL
 
     embed = discord.Embed(
-        title=f"₊˚ʚ 🩷 {_cute_font('ayesha')} // {_cute_font(label)} 🎀 ɞ˚₊",
+        title=f"₊˚ʚ {accent} {_cute_font('ayesha')} // {_cute_font(label)} {spark} ɞ˚₊",
         description=(
-            f"🌸 *{_cute_font(label + ' menu')}* 🩷 ‧₊˚ ⋅\n"
-            "╭─────────── ⋆ 🩷 ⋆ ───────────╮\n"
-            "│ 🎀 use the buttons below to manage your account, key, script, or hwid \n"
-            "╰─────────── ⋆ 🩷 ⋆ ───────────╯"
+            f"{accent} *{_cute_font(label + ' menu')}* {spark} ‧₊˚ ⋅\n"
+            f"╭─────────── ⋆ {accent} ⋆ ───────────╮\n"
+            "│ manage your account, key, script, or hwid below \n"
+            f"╰─────────── ⋆ {accent} ⋆ ───────────╯"
         ),
-        color=PINK_SOFT_COLOR,
+        color=color,
     )
-    embed.set_thumbnail(url=PANEL_CUTE_GIF_URL)
-    embed.add_field(name=f"🩷 ₊˚ {_cute_font('register')} ˚₊", value="╰─ pick a username and password to create your account and get your `AYESHA-...` key.", inline=False)
-    embed.add_field(name=f"🎀 ₊˚ {_cute_font('get key')} ˚₊", value="╰─ verify your username and password to view your key.", inline=False)
-    embed.add_field(name=f"🌸 ₊˚ {_cute_font('get script')} ˚₊", value=f"╰─ verify your login & key to get your **{label}** loader script.", inline=False)
-    embed.add_field(name=f"💗 ₊˚ {_cute_font('reset hwid')} ˚₊", value="╰─ reset your bound hwid so you can use your key on a new device.", inline=False)
-    embed.set_footer(text=f"🩷 {_cute_font('ayesha')} ~ {label} 🎀")
+    embed.set_thumbnail(url=thumb)
+    embed.add_field(name=f"{accent} ₊˚ {_cute_font('register')} ˚₊", value="╰─ create your account and get your `AYESHA-...` key.", inline=False)
+    embed.add_field(name=f"{spark} ₊˚ {_cute_font('get key')} ˚₊", value="╰─ verify your login to view your key.", inline=False)
+    embed.add_field(name=f"✨ ₊˚ {_cute_font('get script')} ˚₊", value=f"╰─ verify your login & key for **{label}**.", inline=False)
+    embed.add_field(name=f"🖤 ₊˚ {_cute_font('reset hwid')} ˚₊", value="╰─ reset your bound hwid for a new device.", inline=False)
+    embed.set_footer(text=f"{accent} {_cute_font('ayesha')} ~ {label} {spark}")
     return embed
 
 
@@ -1163,14 +1184,17 @@ class SnowCategoryMenuView(discord.ui.View):
             "main": "snow_menu_main",
         }
         prefix = prefix_map[self.variant]
+        is_elphaba = self.variant in ("skin_changer", "mobile_skin")
+        style = discord.ButtonStyle.success if is_elphaba else discord.ButtonStyle.secondary
 
-        for label, suffix, cb in (
-            ("🩷 register", "register", self._on_register),
-            ("🎀 get key", "get_key", self._on_get_key),
-            ("🌸 get script", "get_script", self._on_get_script),
-            ("💗 reset hwid", "reset_hwid", self._on_reset_hwid),
-        ):
-            btn = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, custom_id=f"{prefix}_{suffix}")
+        buttons = (
+            (("💚 register" if is_elphaba else "🩷 register"), "register", self._on_register),
+            (("🪄 get key" if is_elphaba else "🎀 get key"), "get_key", self._on_get_key),
+            (("🌿 get script" if is_elphaba else "🌸 get script"), "get_script", self._on_get_script),
+            (("🖤 reset hwid" if is_elphaba else "💗 reset hwid"), "reset_hwid", self._on_reset_hwid),
+        )
+        for label, suffix, cb in buttons:
+            btn = discord.ui.Button(label=label, style=style, custom_id=f"{prefix}_{suffix}")
             btn.callback = cb
             self.add_item(btn)
 
@@ -1197,7 +1221,7 @@ class SnowCategoryMenuView(discord.ui.View):
             await interaction.response.send_modal(ResetHwidAuthModal())
 
 
-class SnowPanelView(discord.ui.View):
+class MainPanelView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
@@ -1207,25 +1231,52 @@ class SnowPanelView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="🩷 main script", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_main")
+    @discord.ui.button(label="🩷 glinda main", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_main")
     async def main_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "main"):
-            await interaction.response.send_message(embed=build_category_menu_embed("main"), view=SnowCategoryMenuView("main"), ephemeral=True)
+            await interaction.response.send_message(
+                embed=build_category_menu_embed("main"),
+                view=SnowCategoryMenuView("main"),
+                ephemeral=True,
+            )
 
-    @discord.ui.button(label="🎀 mobile main", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_mobile_main")
+    @discord.ui.button(label="🎀 glinda mobile", style=discord.ButtonStyle.secondary, custom_id="ayesha_panel_cat_mobile_main")
     async def mobile_main_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "mobile"):
-            await interaction.response.send_message(embed=build_category_menu_embed("mobile"), view=SnowCategoryMenuView("mobile"), ephemeral=True)
+            await interaction.response.send_message(
+                embed=build_category_menu_embed("mobile"),
+                view=SnowCategoryMenuView("mobile"),
+                ephemeral=True,
+            )
 
-    @discord.ui.button(label="🌸 skin changer", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_skin_changer")
+
+class SkinPanelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def _ensure_variant_allowed(self, interaction: discord.Interaction, variant: str) -> bool:
+        if not has_variant_access(interaction.user, variant):
+            await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="💚 elphaba skins", style=discord.ButtonStyle.success, custom_id="ayesha_panel_cat_skin_changer")
     async def skin_changer_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "skin_changer"):
-            await interaction.response.send_message(embed=build_category_menu_embed("skin_changer"), view=SnowCategoryMenuView("skin_changer"), ephemeral=True)
+            await interaction.response.send_message(
+                embed=build_category_menu_embed("skin_changer"),
+                view=SnowCategoryMenuView("skin_changer"),
+                ephemeral=True,
+            )
 
-    @discord.ui.button(label="💗 mobile skin", style=discord.ButtonStyle.secondary, custom_id="snow_panel_cat_mobile_skin")
+    @discord.ui.button(label="🪄 elphaba mobile", style=discord.ButtonStyle.success, custom_id="ayesha_panel_cat_mobile_skin")
     async def mobile_skin_cat_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if await self._ensure_variant_allowed(interaction, "mobile_skin"):
-            await interaction.response.send_message(embed=build_category_menu_embed("mobile_skin"), view=SnowCategoryMenuView("mobile_skin"), ephemeral=True)
+            await interaction.response.send_message(
+                embed=build_category_menu_embed("mobile_skin"),
+                view=SnowCategoryMenuView("mobile_skin"),
+                ephemeral=True,
+            )
 
 
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
@@ -1294,20 +1345,65 @@ def _resolve_role_ids(raw: str | None, guild: discord.Guild | None) -> set[str]:
     return parsed
 
 
-@bot.tree.command(name="panel", description="post the ayesha pink panel and configure access roles/owners")
+@bot.tree.command(name="mainpanel", description="post the ayesha glinda main script panel (main + mobile main)")
 @app_commands.describe(
     main_script_access="role id(s), mention(s), or role name(s) for main script",
     mobile_access="role id(s), mention(s), or role name(s) for mobile main script",
+    owner_id="owner user id(s) or mention(s)",
+    owner_role="owner role id(s), mention(s), or role name(s)",
+    video="optional video file to post with the panel",
+)
+async def mainpanel_cmd(
+    interaction: discord.Interaction,
+    main_script_access: str | None = None,
+    mobile_access: str | None = None,
+    owner_id: str | None = None,
+    owner_role: str | None = None,
+    video: discord.Attachment | None = None,
+):
+    if not is_staff(interaction):
+        await interaction.response.send_message("you do not have permission to use this.", ephemeral=True)
+        return
+    if video is not None:
+        video_err = _check_video(video, interaction.guild)
+        if video_err:
+            await interaction.response.send_message(video_err, ephemeral=True)
+            return
+
+    global OWNER_IDS, OWNER_ROLE_IDS, PANEL_ROLE_IDS, MOBILE_ROLE_IDS
+    if owner_id is not None:
+        OWNER_IDS = _parse_id_tokens(owner_id)
+    if owner_role is not None:
+        OWNER_ROLE_IDS = _resolve_role_ids(owner_role, interaction.guild)
+    if main_script_access is not None:
+        PANEL_ROLE_IDS = _resolve_role_ids(main_script_access, interaction.guild)
+    if mobile_access is not None:
+        MOBILE_ROLE_IDS = _resolve_role_ids(mobile_access, interaction.guild)
+    _save_access_to_db()
+
+    if video is not None:
+        try:
+            await _post_with_video(interaction, video, build_main_panel_embed(), MainPanelView())
+        except Exception as exc:
+            traceback.print_exc()
+            await interaction.followup.send(f"couldn't post the main panel with the video: `{type(exc).__name__}: {exc}`", ephemeral=True)
+            return
+        await interaction.followup.send("glinda main panel posted with your video.", ephemeral=True)
+        return
+
+    await interaction.response.send_message(embed=build_main_panel_embed(), view=MainPanelView())
+
+
+@bot.tree.command(name="skinpanel", description="post the ayesha elphaba skin changer panel (skin changer + mobile skin)")
+@app_commands.describe(
     skin_access="role id(s), mention(s), or role name(s) for skin changer",
     mobile_skin_access="role id(s), mention(s), or role name(s) for mobile skin changer",
     owner_id="owner user id(s) or mention(s)",
     owner_role="owner role id(s), mention(s), or role name(s)",
-    video="optional video file to post with the panel (pick it from your files)",
+    video="optional video file to post with the panel",
 )
-async def panel_cmd(
+async def skinpanel_cmd(
     interaction: discord.Interaction,
-    main_script_access: str | None = None,
-    mobile_access: str | None = None,
     skin_access: str | None = None,
     mobile_skin_access: str | None = None,
     owner_id: str | None = None,
@@ -1323,15 +1419,11 @@ async def panel_cmd(
             await interaction.response.send_message(video_err, ephemeral=True)
             return
 
-    global OWNER_IDS, OWNER_ROLE_IDS, PANEL_ROLE_IDS, MOBILE_ROLE_IDS, SKIN_CHANGER_ROLE_IDS, MOBILE_SKIN_CHANGER_ROLE_IDS
+    global OWNER_IDS, OWNER_ROLE_IDS, SKIN_CHANGER_ROLE_IDS, MOBILE_SKIN_CHANGER_ROLE_IDS
     if owner_id is not None:
         OWNER_IDS = _parse_id_tokens(owner_id)
     if owner_role is not None:
         OWNER_ROLE_IDS = _resolve_role_ids(owner_role, interaction.guild)
-    if main_script_access is not None:
-        PANEL_ROLE_IDS = _resolve_role_ids(main_script_access, interaction.guild)
-    if mobile_access is not None:
-        MOBILE_ROLE_IDS = _resolve_role_ids(mobile_access, interaction.guild)
     if skin_access is not None:
         SKIN_CHANGER_ROLE_IDS = _resolve_role_ids(skin_access, interaction.guild)
     if mobile_skin_access is not None:
@@ -1340,37 +1432,64 @@ async def panel_cmd(
 
     if video is not None:
         try:
-            await _post_with_video(interaction, video, build_panel_embed(), SnowPanelView())
+            await _post_with_video(interaction, video, build_skin_panel_embed(), SkinPanelView())
         except Exception as exc:
             traceback.print_exc()
-            await interaction.followup.send(f"couldn't post the panel with the video: `{type(exc).__name__}: {exc}`", ephemeral=True)
+            await interaction.followup.send(f"couldn't post the skin panel with the video: `{type(exc).__name__}: {exc}`", ephemeral=True)
             return
-        await interaction.followup.send("green & pink panel posted with your video.", ephemeral=True)
+        await interaction.followup.send("elphaba skin changer panel posted with your video.", ephemeral=True)
         return
 
-    await interaction.response.send_message(embed=build_panel_embed(), view=SnowPanelView())
+    await interaction.response.send_message(embed=build_skin_panel_embed(), view=SkinPanelView())
 
 
-@bot.tree.command(name="setpanelaccess", description="configure owner id, main role id, mobile role id, skin changer roles, and owner role")
-async def setpanelaccess_cmd(
+@bot.tree.command(name="setmainaccess", description="configure access roles for the glinda main panel")
+async def setmainaccess_cmd(
     interaction: discord.Interaction,
-    owner_ids: str | None = None,
-    allowed_role_ids: str | None = None,
+    main_role_ids: str | None = None,
     mobile_role_ids: str | None = None,
-    skin_changer_role_ids: str | None = None,
-    mobile_skin_role_ids: str | None = None,
+    owner_ids: str | None = None,
     owner_role_ids: str | None = None,
 ):
     if not is_staff(interaction):
         await interaction.response.send_message("only an owner or server administrator can change panel access.", ephemeral=True)
         return
-    global OWNER_IDS, PANEL_ROLE_IDS, MOBILE_ROLE_IDS, SKIN_CHANGER_ROLE_IDS, MOBILE_SKIN_CHANGER_ROLE_IDS, OWNER_ROLE_IDS
+    global OWNER_IDS, PANEL_ROLE_IDS, MOBILE_ROLE_IDS, OWNER_ROLE_IDS
     if owner_ids is not None:
         OWNER_IDS = _parse_id_tokens(owner_ids)
-    if allowed_role_ids is not None:
-        PANEL_ROLE_IDS = _parse_id_tokens(allowed_role_ids)
+    if main_role_ids is not None:
+        PANEL_ROLE_IDS = _parse_id_tokens(main_role_ids)
     if mobile_role_ids is not None:
         MOBILE_ROLE_IDS = _parse_id_tokens(mobile_role_ids)
+    if owner_role_ids is not None:
+        OWNER_ROLE_IDS = _parse_id_tokens(owner_role_ids)
+    _save_access_to_db()
+    await interaction.response.send_message(
+        (
+            "updated glinda main panel access ~\n"
+            f"owner id {_fmt_bracket_ids(OWNER_IDS, mention_role=False)}\n"
+            f"main role id {_fmt_bracket_ids(PANEL_ROLE_IDS, mention_role=True)}\n"
+            f"mobile role id {_fmt_bracket_ids(MOBILE_ROLE_IDS, mention_role=True)}\n"
+            f"owner role {_fmt_bracket_ids(OWNER_ROLE_IDS, mention_role=True)}"
+        ),
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="setskinaccess", description="configure access roles for the elphaba skin changer panel")
+async def setskinaccess_cmd(
+    interaction: discord.Interaction,
+    skin_changer_role_ids: str | None = None,
+    mobile_skin_role_ids: str | None = None,
+    owner_ids: str | None = None,
+    owner_role_ids: str | None = None,
+):
+    if not is_staff(interaction):
+        await interaction.response.send_message("only an owner or server administrator can change panel access.", ephemeral=True)
+        return
+    global OWNER_IDS, SKIN_CHANGER_ROLE_IDS, MOBILE_SKIN_CHANGER_ROLE_IDS, OWNER_ROLE_IDS
+    if owner_ids is not None:
+        OWNER_IDS = _parse_id_tokens(owner_ids)
     if skin_changer_role_ids is not None:
         SKIN_CHANGER_ROLE_IDS = _parse_id_tokens(skin_changer_role_ids)
     if mobile_skin_role_ids is not None:
@@ -1380,10 +1499,8 @@ async def setpanelaccess_cmd(
     _save_access_to_db()
     await interaction.response.send_message(
         (
-            "updated panel slots ~\n"
+            "updated elphaba skin panel access ~\n"
             f"owner id {_fmt_bracket_ids(OWNER_IDS, mention_role=False)}\n"
-            f"main role id {_fmt_bracket_ids(PANEL_ROLE_IDS, mention_role=True)}\n"
-            f"mobile role id {_fmt_bracket_ids(MOBILE_ROLE_IDS, mention_role=True)}\n"
             f"skin changer role id {_fmt_bracket_ids(SKIN_CHANGER_ROLE_IDS, mention_role=True)}\n"
             f"mobile skin role id {_fmt_bracket_ids(MOBILE_SKIN_CHANGER_ROLE_IDS, mention_role=True)}\n"
             f"owner role {_fmt_bracket_ids(OWNER_ROLE_IDS, mention_role=True)}"
