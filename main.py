@@ -2,6 +2,7 @@ import asyncio
 import base64
 import copy
 import hashlib
+import io
 import json
 import os
 import random
@@ -10,6 +11,8 @@ import secrets
 import string
 import time
 import traceback
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict
 
@@ -75,6 +78,8 @@ PINK_COLOR = discord.Color.from_rgb(255, 110, 199)       # hot pink
 PINK_SOFT_COLOR = discord.Color.from_rgb(255, 165, 222)  # soft pink
 PURPLE_COLOR = GREEN_PINK_COLOR
 SWAN_COLOR = GREEN_PINK_COLOR
+
+MAX_OBFUSCATE_BYTES = 1_500_000  # ~1.5 MB safety cap
 
 
 def _hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
@@ -157,6 +162,94 @@ if fn then return fn() else warn("Loader error:", err) end
 """
 
 
+def _strip_lua_comments(src: str) -> str:
+    # Remove block comments --[[ ... ]] and line comments --... outside simple strings
+    no_block = re.sub(r"--\[(=*)\[[\s\S]*?\]\1\]", "", src)
+    lines = []
+    for line in no_block.splitlines():
+        stripped = re.sub(r"(?<!-)--[^\n]*", "", line).rstrip()
+        if stripped:
+            lines.append(stripped)
+    return "\n".join(lines)
+
+
+def obfuscate_luau_script(raw_lua: str, mode: str = "layered", label: str = "OBF") -> str:
+    mode_norm = (mode or "layered").strip().lower()
+    if mode_norm == "wrapper":
+        return wrap_luau_payload(raw_lua, label)
+
+    cleaned = _strip_lua_comments(raw_lua) if mode_norm == "layered" else raw_lua
+    data = cleaned.encode("utf-8")
+
+    if mode_norm == "raw_encode":
+        xor_byte = random.randint(19, 239)
+        encoded = [f"0x{(b ^ xor_byte):02x}" for b in data]
+        v_tbl, v_i, v_out, v_fn = (
+            "_" + "".join(random.choices(string.ascii_letters, k=9)) for _ in range(4)
+        )
+        chunks = [", ".join(encoded[i : i + 16]) for i in range(0, len(encoded), 16)]
+        joined_chunks = ",\n    ".join(chunks)
+        return (
+            f"-- {label} encoded payload\n"
+            f"local {v_tbl} = {{\n    {joined_chunks}\n}}\n"
+            f"local function {v_fn}()\n"
+            f"    local {v_out} = table.create(#{v_tbl})\n"
+            f"    for {v_i} = 1, #{v_tbl} do\n"
+            f"        {v_out}[{v_i}] = string.char(bit32.bxor({v_tbl}[{v_i}], {xor_byte}))\n"
+            f"    end\n"
+            f"    local fn, err = loadstring(table.concat({v_out}))\n"
+            f"    if fn then return fn() else warn('Load error:', err) end\n"
+            f"end\n"
+            f"return {v_fn}()\n"
+        )
+
+    # Default "layered": multi-pass XOR + base64 wrapped in dynamic Luau loader
+    xor_key = [random.randint(17, 240) for _ in range(24)]
+    pass1 = bytes(b ^ xor_key[i % len(xor_key)] for i, b in enumerate(data))
+    pass2_b64 = base64.b64encode(pass1).decode("ascii")
+    part_size = max(16, len(pass2_b64) // 4 + 1)
+    parts = [pass2_b64[i : i + part_size] for i in range(0, len(pass2_b64), part_size)]
+
+    def _rv() -> str:
+        return "_" + "".join(random.choices(string.ascii_letters, k=10))
+
+    v_parts, v_joined, v_key, v_dec, v_out, v_fn = (_rv() for _ in range(6))
+    parts_lua = ", ".join(f'"{p}"' for p in parts)
+    key_lua = ",".join(str(k) for k in xor_key)
+
+    return f"""-- Protected Script ({label[:12]})
+local {v_parts} = {{{parts_lua}}}
+local {v_joined} = table.concat({v_parts})
+local {v_key} = {{{key_lua}}}
+local function {v_dec}(s)
+    local b = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    s = string.gsub(s, '[^'..b..'=]', '')
+    return (s:gsub('.', function(x)
+        if (x == '=') then return '' end
+        local r, f = '', (b:find(x) - 1)
+        for i = 6, 1, -1 do r = r .. (f % 2^i - f % 2^(i - 1) > 0 and '1' or '0') end
+        return r
+    end):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)
+        if (#x ~= 8) then return '' end
+        local c = 0
+        for i = 1, 8 do c = c + (x:sub(i, i) == '1' and 2^(8 - i) or 0) end
+        return string.char(c)
+    end))
+end
+local function {v_fn}()
+    local raw = {v_dec}({v_joined})
+    local {v_out} = table.create(#raw)
+    for i = 1, #raw do
+        local kb = {v_key}[((i - 1) % #{v_key}) + 1]
+        {v_out}[i] = string.char(bit32.bxor(string.byte(raw, i), kb))
+    end
+    local fn, err = loadstring(table.concat({v_out}))
+    if fn then return fn() else warn("Obfuscated load error:", err) end
+end
+return {v_fn}()
+"""
+
+
 def _kick_watcher(key: str, hwid: str) -> str:
     body = json.dumps(json.dumps({"key": key, "hwid": hwid}))
     return f"""task.spawn(function()
@@ -187,8 +280,6 @@ async def _fetch_roblox_profile(roblox_id: str) -> dict[str, str]:
     if not rid or not rid.isdigit():
         return {}
     try:
-        import urllib.request
-
         def _req_user():
             u = urllib.request.Request(
                 f"https://users.roblox.com/v1/users/{rid}",
@@ -520,8 +611,6 @@ async def _deliver_log_embed(
 
     if LOG_WEBHOOK_URL:
         try:
-            import urllib.request
-
             data_bytes = json.dumps({"embeds": [embed_dict]}).encode("utf-8")
 
             def _post():
@@ -1099,6 +1188,138 @@ async def testlog_cmd(interaction: discord.Interaction):
     )
     ok, detail = await _deliver_log_embed(embed_dict, discord_id=str(interaction.user.id))
     await interaction.followup.send(("test log sent: " if ok else "test log FAILED: ") + detail, ephemeral=True)
+
+
+# ---------------- OBFUSCATE COMMAND ----------------
+async def _fetch_script_from_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL must start with http:// or https://")
+
+    def _download() -> str:
+        req = urllib.request.Request(
+            url.strip(),
+            headers={"User-Agent": "Mozilla/5.0 (snow.hub obfuscator)"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            content = resp.read(MAX_OBFUSCATE_BYTES + 1)
+        if len(content) > MAX_OBFUSCATE_BYTES:
+            raise ValueError("Remote script is too large (max 1.5 MB).")
+        return content.decode("utf-8", errors="replace")
+
+    return await asyncio.to_thread(_download)
+
+
+async def _deliver_obfuscated_script(
+    interaction: discord.Interaction,
+    raw_code: str,
+    mode: str,
+    source_label: str,
+    filename: str | None = None,
+) -> None:
+    if not raw_code.strip():
+        await interaction.followup.send("The script source is empty.", ephemeral=True)
+        return
+    if len(raw_code.encode("utf-8")) > MAX_OBFUSCATE_BYTES:
+        await interaction.followup.send("Script exceeds the 1.5 MB limit.", ephemeral=True)
+        return
+
+    token_label = secrets.token_hex(4).upper()
+    obfuscated = obfuscate_luau_script(raw_code, mode=mode, label=token_label)
+
+    safe_name = (filename or f"obfuscated_{token_label.lower()}.lua").strip()
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", safe_name)
+    if not safe_name.endswith((".lua", ".luau", ".txt")):
+        safe_name += ".lua"
+
+    buf = io.BytesIO(obfuscated.encode("utf-8"))
+    discord_file = discord.File(fp=buf, filename=safe_name)
+    await interaction.followup.send(
+        content=f"Obfuscated **{source_label}** (`mode={mode}`, `{len(obfuscated):,}` chars).",
+        file=discord_file,
+        ephemeral=True,
+    )
+
+
+class ObfuscateCodeModal(discord.ui.Modal, title="obfuscate script"):
+    mode_input = discord.ui.TextInput(
+        label="mode (layered / wrapper / raw_encode)",
+        default="layered",
+        required=False,
+        max_length=20,
+    )
+    code_input = discord.ui.TextInput(
+        label="script code",
+        style=discord.TextStyle.paragraph,
+        placeholder="paste your Lua / Luau script here...",
+        required=True,
+        max_length=4000,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        mode = (self.mode_input.value or "layered").strip().lower()
+        if mode not in ("layered", "wrapper", "raw_encode"):
+            mode = "layered"
+        await _deliver_obfuscated_script(
+            interaction,
+            self.code_input.value,
+            mode=mode,
+            source_label="pasted code",
+        )
+
+
+@bot.tree.command(name="obfuscate", description="Obfuscate a script from a URL, attached file, or pasted code")
+@app_commands.describe(
+    url="Direct link to a raw script (GitHub raw, Pastebin raw, etc.)",
+    file="Attach a .lua / .luau / .txt script file",
+    mode="Obfuscation preset",
+    filename="Optional output filename (default: obfuscated_<id>.lua)",
+)
+@app_commands.choices(
+    mode=[
+        app_commands.Choice(name="layered (strip comments + multi-pass)", value="layered"),
+        app_commands.Choice(name="wrapper (existing XOR + base64 loader)", value="wrapper"),
+        app_commands.Choice(name="raw_encode (hex byte table)", value="raw_encode"),
+    ]
+)
+async def obfuscate_cmd(
+    interaction: discord.Interaction,
+    url: str | None = None,
+    file: discord.Attachment | None = None,
+    mode: str = "layered",
+    filename: str | None = None,
+):
+    if not is_staff(interaction):
+        await interaction.response.send_message("You don't have permission to use this.", ephemeral=True)
+        return
+
+    if url is None and file is None:
+        await interaction.response.send_modal(ObfuscateCodeModal())
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        if file is not None:
+            if file.size > MAX_OBFUSCATE_BYTES:
+                await interaction.followup.send("Attached file is too large (max 1.5 MB).", ephemeral=True)
+                return
+            raw_bytes = await file.read()
+            raw_code = raw_bytes.decode("utf-8", errors="replace")
+            source_label = file.filename
+        else:
+            raw_code = await _fetch_script_from_url(url or "")
+            source_label = url or "url"
+
+        await _deliver_obfuscated_script(
+            interaction,
+            raw_code,
+            mode=mode,
+            source_label=source_label,
+            filename=filename,
+        )
+    except Exception as exc:
+        await interaction.followup.send(f"Obfuscation failed: `{type(exc).__name__}: {exc}`", ephemeral=True)
 
 
 # ---------------- MODERATION & GIVEAWAY COMMANDS ----------------
